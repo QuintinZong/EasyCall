@@ -1,25 +1,25 @@
-/**
- * MIT License
- *
- * Copyright (C) 2016-2025 WinToast v1.3.2 - Mohammed Boujemaoui <mohabouje@gmail.com>
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy of
- * this software and associated documentation files (the "Software"), to deal in
- * the Software without restriction, including without limitation the rights to
- * use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
- * the Software, and to permit persons to whom the Software is furnished to do so,
- * subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
- * FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
- * COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
- * IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
- * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
- */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 #ifndef WINTOASTLIB_H
 #define WINTOASTLIB_H
@@ -206,11 +206,11 @@ namespace WinToastLib {
         };
 
         enum ShortcutPolicy {
-            /* Don't check, create, or modify a shortcut. */
+
             SHORTCUT_POLICY_IGNORE = 0,
-            /* Require a shortcut with matching AUMI, don't create or modify an existing one. */
+
             SHORTCUT_POLICY_REQUIRE_NO_CREATE = 1,
-            /* Require a shortcut with matching AUMI, create if missing, modify if not matching. This is the default. */
+
             SHORTCUT_POLICY_REQUIRE_CREATE = 2,
         };
 
@@ -320,5 +320,5 @@ namespace WinToastLib {
         ComPtr<IToastNotifier> notifier(_In_ bool* succeded) const;
         void setError(_Out_opt_ WinToastError* error, _In_ WinToastError value);
     };
-} // namespace WinToastLib
-#endif // WINTOASTLIB_H
+}
+#endif

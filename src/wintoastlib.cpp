@@ -1,25 +1,25 @@
-/**
- * MIT License
- *
- * Copyright (C) 2016-2025 WinToast v1.3.2 - Mohammed Boujemaoui <mohabouje@gmail.com>
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy of
- * this software and associated documentation files (the "Software"), to deal in
- * the Software without restriction, including without limitation the rights to
- * use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
- * the Software, and to permit persons to whom the Software is furnished to do so,
- * subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
- * FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
- * COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
- * IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
- * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-*/
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 #include "wintoastlib.h"
 
@@ -49,8 +49,8 @@ static bool DebugOutputEnabled = true;
         }                                                                                                                                  \
     } while (false)
 
-// Quickstart: Handling toast activations from Win32 apps in Windows 10
-// https://blogs.msdn.microsoft.com/tiles_and_toasts/2015/10/16/quickstart-handling-toast-activations-from-win32-apps-in-windows-10/
+
+
 using namespace WinToastLib;
 
 void WinToastLib::setDebugOutputEnabled(bool enabled) {
@@ -59,7 +59,7 @@ void WinToastLib::setDebugOutputEnabled(bool enabled) {
 
 namespace DllImporter {
 
-    // Function load a function from library
+
     template <typename Function>
     HRESULT loadFunctionFromLibrary(HINSTANCE library, LPCSTR name, Function& func) {
         if (!library) {
@@ -147,7 +147,7 @@ namespace DllImporter {
         WindowsGetStringRawBuffer = nullptr;
         WindowsDeleteString = nullptr;
     }
-} // namespace DllImporter
+}
 
 class WinToastStringWrapper {
 public:
@@ -481,7 +481,7 @@ namespace Util {
         }
         return hr;
     }
-} // namespace Util
+}
 
 WinToast* WinToast::instance() {
     thread_local static WinToast instance;
@@ -651,19 +651,19 @@ std::wstring const& WinToast::appUserModelId() const {
 HRESULT WinToast::validateShellLinkHelper(_Out_ bool& wasChanged) {
     WCHAR path[MAX_PATH] = {L'\0'};
     Util::defaultShellLinkPath(_appName, path);
-    // Check if the file exist
+
     DWORD attr = GetFileAttributesW(path);
     if (attr == INVALID_FILE_ATTRIBUTES) {
         DEBUG_MSG("Error, shell link not found. Try to create a new one in: " << path);
         return E_FAIL;
     }
 
-    // Let's load the file as shell link to validate.
-    // - Create a shell link
-    // - Create a persistant file
-    // - Load the path as data for the persistant file
-    // - Read the property AUMI and validate with the current
-    // - Review if AUMI is equal.
+
+
+
+
+
+
     ComPtr<IShellLink> shellLink;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shellLink));
     if (SUCCEEDED(hr)) {
@@ -683,7 +683,7 @@ HRESULT WinToast::validateShellLinkHelper(_Out_ bool& wasChanged) {
                         wasChanged = false;
                         if (FAILED(hr) || _aumi != AUMI) {
                             if (_shortcutPolicy == SHORTCUT_POLICY_REQUIRE_CREATE) {
-                                // AUMI Changed for the same app, let's update the current value! =)
+
                                 wasChanged = true;
                                 PropVariantClear(&appIdPropVar);
                                 hr = InitPropVariantFromString(_aumi.c_str(), &appIdPropVar);
@@ -697,7 +697,7 @@ HRESULT WinToast::validateShellLinkHelper(_Out_ bool& wasChanged) {
                                     }
                                 }
                             } else {
-                                // Not allowed to touch the shortcut to fix the AUMI
+
                                 hr = E_FAIL;
                             }
                         }
@@ -792,10 +792,10 @@ INT64 WinToast::showToast(_In_ WinToastTemplate const& toast, _In_ IWinToastHand
                         hr = setTextFieldHelper(xmlDocument.Get(), toast.textField(WinToastTemplate::TextField(i)), i);
                     }
 
-                    // Modern feature are supported Windows > Windows 10
+
                     if (SUCCEEDED(hr) && isSupportingModernFeatures()) {
-                        // Note that we do this *after* using toast.textFieldsCount() to
-                        // iterate/fill the template's text fields, since we're adding yet another text field.
+
+
                         if (SUCCEEDED(hr) && !toast.attributionText().empty()) {
                             hr = setAttributionTextFieldHelper(xmlDocument.Get(), toast.attributionText());
                         }
@@ -893,7 +893,7 @@ ComPtr<IToastNotifier> WinToast::notifier(_In_ bool* succeded) const {
 }
 
 void WinToast::markAsReadyForDeletion(_In_ INT64 id) {
-    // Flush the buffer by removing all the toasts that are ready for deletion
+
     for (auto it = _buffer.begin(); it != _buffer.end();) {
         if (it->second.isReadyForDeletion()) {
             it->second.RemoveTokens();
@@ -903,7 +903,7 @@ void WinToast::markAsReadyForDeletion(_In_ INT64 id) {
         }
     }
 
-    // Mark the toast as ready for deletion (if it exists) so that it will be removed from the buffer in the next iteration
+
     auto const iter = _buffer.find(id);
     if (iter != _buffer.end()) {
         _buffer[id].markAsReadyForDeletion();
@@ -964,13 +964,13 @@ void WinToast::clear() {
     _buffer.clear();
 }
 
-//
-// Available as of Windows 10 Anniversary Update
-// Ref: https://docs.microsoft.com/en-us/windows/uwp/design/shell/tiles-and-notifications/adaptive-interactive-toasts
-//
-// NOTE: This will add a new text field, so be aware when iterating over
-//       the toast's text fields or getting a count of them.
-//
+
+
+
+
+
+
+
 HRESULT WinToast::setAttributionTextFieldHelper(_In_ IXmlDocument* xml, _In_ std::wstring const& text) {
     Util::createElement(xml, L"binding", L"text", std::array<std::wstring, 1>{L"placement"});
     ComPtr<IXmlNodeList> nodeList;
