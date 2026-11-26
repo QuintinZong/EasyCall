@@ -67,7 +67,7 @@ static HFONT MakeFont(int pt, int weight);
 
 struct CallItem { std::wstring id, name, cls; };
 
-struct QCall { std::wstring place; std::vector<CallItem> items; };
+struct QCall { std::wstring place, teacher; std::vector<CallItem> items; };
 
 
 enum : INT_PTR { IDC_BTN_SETTINGS = 100, IDC_BTN_BLACK, IDC_BTN_CHAT, IDC_BTN_CLEAR,
@@ -88,7 +88,7 @@ static std::vector<std::wstring> g_chatMsgs;
 static std::vector<std::string> g_sentChatIds;
 static std::wstring g_lastCallId;
 static std::wstring g_lastNotifyId;
-static std::wstring g_notifyText;
+static std::wstring g_notifyTeacher, g_notifyText;
 static bool g_tts = true;
 static std::wstring g_toastIconPath;
 static std::wstring g_statusText = L"正在启动…";
@@ -456,7 +456,8 @@ static void HandlePayload(const std::string& payload, bool fromTcp, SOCKET reply
         g_lastCallId = U8W(lines[1]);
         QCall q;
         q.place = lines[2].empty() ? L"办公室" : U8W(lines[2]);
-        for (size_t i = 3; i < lines.size(); i++) {
+        q.teacher = lines[3].empty() ? L"教师" : U8W(lines[3]);
+        for (size_t i = 4; i < lines.size(); i++) {
 
             std::vector<std::string> f = SplitTabs(lines[i]);
             CallItem it;
@@ -782,6 +783,13 @@ static void PaintDraw(HDC dc, const RECT& rc) {
     int mainTop = topH + S(26);
 
     if (!g_notifyText.empty()) {
+        HFONT fSub = MakeFont(15, FW_NORMAL);
+        SelectObject(dc, fSub);
+        SetTextColor(dc, RGB(255, 214, 90));
+        RECT hr = { S(40), mainTop, rc.right - S(40), mainTop + S(34) };
+        DrawTextW(dc, (L"通知老师: " + g_notifyTeacher).c_str(), -1, &hr,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DeleteObject(fSub);
 
 
         std::vector<std::wstring> nlines;
@@ -842,7 +850,7 @@ static void PaintDraw(HDC dc, const RECT& rc) {
         SelectObject(dc, fTch);
         SetTextColor(dc, RGB(160, 190, 230));
         RECT trc = { S(40), mainTop + S(40), rc.right - S(40), mainTop + S(66) };
-        std::wstring tline;
+        std::wstring tline = L"教师: " + q.teacher;
         if (g_queue.size() > 1) tline += L"  (后续排队 " + std::to_wstring(g_queue.size() - 1) + L" 位)";
         if (!tline.empty()) DrawTextW(dc, tline.c_str(), -1, &trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         DeleteObject(fTch);
@@ -1210,7 +1218,7 @@ public:
 static INT64 g_lastToastId = -1;
 static void ToastCall(const QCall& q) {
     using namespace WinToastLib;
-    std::wstring head = L"请以下同学到" + q.place + L"集合";
+    std::wstring head = L"请以下同学到" + q.place + L"集合 (" + q.teacher + L")";
     std::wstring names;
     for (auto& it : q.items) {
         if (!names.empty()) names += L"、";
@@ -1246,7 +1254,7 @@ static std::wstring BuildSpeechText(const QCall& q) {
     }
     if ((int)q.items.size() > n)
         names += L"等" + std::to_wstring((int)q.items.size()) + L"位同学";
-    return L"请" + names + L"小朋友到" + q.place;
+    return q.teacher + L"请" + names + L"小朋友到" + q.place;
 }
 #else
 
@@ -1349,6 +1357,7 @@ static LRESULT CALLBACK BoardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_callHidden = true;
             g_history.clear();
             g_notifyText.clear();
+            g_notifyTeacher.clear();
             SpeechStop();
             if (g_black) {
                 g_black = false;
@@ -1366,6 +1375,7 @@ static LRESULT CALLBACK BoardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_queue.clear();
         g_queue.push_back(*m);
         g_notifyText.clear();
+        g_notifyTeacher.clear();
         g_callHidden = false;
         g_advanceLeft = 20;
         g_flash = 10;
@@ -1374,7 +1384,7 @@ static LRESULT CALLBACK BoardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!names.empty()) names += L"、";
             names += it.name;
         }
-        g_history.push_back(NowTimeW() + L" 叫号 " +
+        g_history.push_back(NowTimeW() + L" " + m->teacher + L" 叫号 " +
                             std::to_wstring(m->items.size()) + L" 人 → " + m->place + L": " + names);
         while (g_history.size() > 12) g_history.erase(g_history.begin());
         if (g_black) {
@@ -1389,6 +1399,7 @@ static LRESULT CALLBACK BoardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_queue.clear();
         g_history.clear();
         g_notifyText.clear();
+        g_notifyTeacher.clear();
         SpeechStop();
         if (g_black) {
             g_black = false;
@@ -1416,9 +1427,10 @@ static LRESULT CALLBACK BoardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (lines.size() < 3 || lines[0] != "NOTIFY") return 0;
         if (lines[1] == WU8(g_lastNotifyId)) return 0;
         g_lastNotifyId = U8W(lines[1]);
+        g_notifyTeacher = U8W(lines[2]);
         std::wstring text;
-        for (size_t i = 2; i < lines.size(); i++) {
-            if (i > 2) text += L"\n";
+        for (size_t i = 3; i < lines.size(); i++) {
+            if (i > 3) text += L"\n";
             text += U8W(lines[i]);
         }
         if (text.empty()) return 0;
@@ -1623,7 +1635,7 @@ static void DoUiSnap() {
         std::string msg = "ok=" + std::to_string((int)ok) +
                           " queue=" + std::to_string((int)g_queue.size()) +
                           " head=" + (g_queue.empty() ? "-" : WU8(g_queue.front().place)) +
-                          " notify=" + (g_notifyText.empty() ? "-" : WU8(g_notifyText)) +
+                          " notify=" + (g_notifyText.empty() ? "-" : WU8(g_notifyTeacher)) +
                           " status=" + WU8(g_statusText) + "\n";
         DWORD w = 0;
         WriteFile(lg, msg.data(), (DWORD)msg.size(), &w, nullptr);

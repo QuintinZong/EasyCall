@@ -37,6 +37,7 @@ enum : INT_PTR {
     IDC_LBL_BASE, IDC_LBL_ROOM, IDC_LBL_NET, IDC_LBL_HISTY,
     IDC_LBL_PLACE, IDC_ED_PLACE, IDC_CK_CLS,
     IDC_CHAT_LOG = 200, IDC_CHAT_INPUT, IDC_CHAT_SEND,
+    IDC_NAME_EDIT = 210, IDC_NAME_OK,
     IDC_ADD_ID = 220, IDC_ADD_NAME, IDC_ADD_CLS, IDC_ADD_OK, IDC_ADD_DONE,
     IDC_NTF_TEXT = 230, IDC_NTF_SEND, IDC_NTF_CANCEL,
     IDC_BTN_NOTIFY = 240
@@ -85,12 +86,13 @@ static HWND g_btnCall;
 static HWND g_lblBase, g_lblRoom, g_lblNet, g_lblHisty, g_lblPlace;
 static HWND g_edPlace, g_ckCls;
 static HWND g_chatWnd = nullptr, g_chatLog = nullptr, g_chatInput = nullptr;
-static HWND g_addDlg = nullptr;
+static HWND g_addDlg = nullptr, g_nameEdit = nullptr;
 static HWND g_notifyDlg = nullptr;
 static std::vector<HWND> g_controls;
 static std::vector<Student> g_students;
 static std::vector<std::wstring> g_chatMsgs;
 static std::vector<std::string> g_sentChatIds;
+static std::wstring g_teacherName = L"教师";
 static bool g_showCls = true;
 static SOCKET g_sock = INVALID_SOCKET;
 static std::atomic<bool> g_stop{false};
@@ -312,13 +314,13 @@ static bool TeacherSendChat(const std::wstring& text) {
     std::string msgId = NowStampMs();
     g_sentChatIds.push_back(msgId);
     while (g_sentChatIds.size() > 64) g_sentChatIds.erase(g_sentChatIds.begin());
-    std::string payload = "CHAT\n" + msgId + "\n教师\n" + WU8(t);
+    std::string payload = "CHAT\n" + msgId + "\n" + WU8(g_teacherName) + "\n" + WU8(t);
     std::wstring err;
     if (!SendToBoard(payload, err)) {
         ChatAppend(L"系统", L"发送失败: " + err);
         return false;
     }
-    ChatAppend(L"教师", t);
+    ChatAppend(g_teacherName, t);
     return true;
 }
 
@@ -329,13 +331,13 @@ static bool TeacherSendNotify(const std::wstring& text) {
     std::wstring t = TrimW(text);
     if (t.empty()) return false;
     std::string msgId = NowStampMs();
-    std::string payload = "NOTIFY\n" + msgId + "\n" + WU8(t);
+    std::string payload = "NOTIFY\n" + msgId + "\n" + WU8(g_teacherName) + "\n" + WU8(t);
     std::wstring err;
     if (!SendToBoard(payload, err)) {
         ChatAppend(L"系统", L"通知发送失败: " + err);
         return false;
     }
-    ChatAppend(L"教师(通知)", t);
+    ChatAppend(g_teacherName + L"(通知)", t);
     return true;
 }
 
@@ -465,6 +467,94 @@ static void EnsureChatWindow(bool focus) {
     ShowWindow(g_chatWnd, SW_SHOW);
 }
 
+
+
+
+
+static LRESULT CALLBACK NameDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE: {
+        {
+            HWND lbl = CreateWindowExW(0, L"STATIC", L"请输入教师姓名(叫号时大屏会显示, 可留空)",
+                                       WS_CHILD | WS_VISIBLE, S(18), S(22), S(300), S(20),
+                                       hwnd, nullptr, g_hInst, nullptr);
+            SendMessageW(lbl, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
+        }
+        std::wstring pre = IniGet(L"net", L"teacher_name", L"");
+        g_nameEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", pre.c_str(),
+                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                     S(18), S(50), S(270), S(26), hwnd, (HMENU)IDC_NAME_EDIT,
+                                     g_hInst, nullptr);
+        {
+            HWND b = CreateWindowExW(0, L"BUTTON", L"进入叫号",
+                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                     S(80), S(92), S(150), S(34), hwnd, (HMENU)IDC_NAME_OK,
+                                     g_hInst, nullptr);
+            SubmitButton(b);
+            SendMessageW(b, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+        }
+        SendMessageW(g_nameEdit, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
+        SetFocus(g_nameEdit);
+        SendMessageW(g_nameEdit, EM_SETSEL, 0, -1);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        HBRUSH br = CreateSolidBrush(C_BG);
+        FillRect(dc, &rc, br);
+        DeleteObject(br);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_CTLCOLORSTATIC:
+        return LightCtlColor((HDC)wp, 0);
+    case WM_CTLCOLORBTN:
+        return LightCtlColor((HDC)wp, 0);
+    case WM_CTLCOLOREDIT:
+        return LightCtlColor((HDC)wp, 1);
+    case WM_DRAWITEM: {
+        DRAWITEMSTRUCT* d = (DRAWITEMSTRUCT*)lp;
+        if (d->CtlType == ODT_BUTTON) {
+            wchar_t txt[128];
+            GetWindowTextW(d->hwndItem, txt, 128);
+            bool primary = (GetDlgCtrlID(d->hwndItem) == IDC_NAME_OK);
+            DrawFluentButton(d->hDC, d->rcItem, txt, primary,
+                             g_hoverBtn == d->hwndItem,
+                             (d->itemState & ODS_SELECTED) != 0,
+                             (d->itemState & ODS_DISABLED) != 0,
+                             primary ? g_fontBold : g_fontUi);
+            return TRUE;
+        }
+        break;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDC_NAME_OK) {
+            std::wstring nm = TrimW(WinText(g_nameEdit));
+            if (!nm.empty()) {
+                g_teacherName = nm;
+                IniSet(L"net", L"teacher_name", nm);
+            }
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    case WM_CLOSE: {
+        std::wstring nm = TrimW(WinText(g_nameEdit));
+        if (!nm.empty()) {
+            g_teacherName = nm;
+            IniSet(L"net", L"teacher_name", nm);
+        }
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
 
 
 
@@ -946,7 +1036,7 @@ static void OnCall(HWND hwnd) {
     if (place.empty()) place = L"办公室";
     IniSet(L"net", L"place", place);
     std::string callId;
-    std::string payload = BuildCallPayload(place, items, &callId);
+    std::string payload = BuildCallPayload(place, g_teacherName, items, &callId);
     std::wstring err;
     if (!SendToBoard(payload, err)) {
         MessageBoxW(hwnd, err.c_str(), L"叫号发送失败", MB_ICONWARNING);
@@ -963,7 +1053,7 @@ static void OnCall(HWND hwnd) {
         names += name;
         if (!id.empty()) names += L"(" + id + L")";
     }
-    HistAdd(NowTimeW() + L" 叫号 " + std::to_wstring(items.size()) + L" 人 → " + place + L": " + names);
+    HistAdd(NowTimeW() + L" 叫号 " + std::to_wstring(items.size()) + L" 人 → " + place + L" [" + g_teacherName + L"]: " + names);
     SetAllChecked(false);
 }
 
@@ -1053,12 +1143,12 @@ static void UpdateStatus() {
         if (g_presenceSec < 0) on = L"未知";
         else if (g_presenceSec <= 25) on = L"在线";
         else on = L"离线";
-        swprintf(buf, 512, L"模式: 服务器中转 | 大屏: %ls | 学生: %d 人",
-                 on.c_str(), (int)g_students.size());
+        swprintf(buf, 512, L"模式: 服务器中转 | 大屏: %ls | 学生: %d 人 | 教师: %ls",
+                 on.c_str(), (int)g_students.size(), g_teacherName.c_str());
     } else {
         std::wstring st = (g_sock != INVALID_SOCKET) ? WinText(g_comboBoard) : L"未连接";
-        swprintf(buf, 512, L"模式: 局域网直连 | 教室端: %ls | 学生: %d 人",
-                 st.c_str(), (int)g_students.size());
+        swprintf(buf, 512, L"模式: 局域网直连 | 教室端: %ls | 学生: %d 人 | 教师: %ls",
+                 st.c_str(), (int)g_students.size(), g_teacherName.c_str());
     }
     SetStatus(buf);
 }
@@ -1801,6 +1891,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int nShow) {
     GdiplusStartup(&gdiToken, &gsi, nullptr);
 
 
+    g_teacherName = IniGet(L"net", L"teacher_name", L"教师");
     g_showCls = IniGet(L"net", L"show_cls", L"1") != L"0";
 
 
@@ -1841,6 +1932,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int nShow) {
     wc.lpszClassName = L"EasyCallNotifyDlg";
     RegisterClassW(&wc);
 
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = NameDlgProc;
+    wc.hInstance = hInst;
+    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = nullptr;
+    wc.lpszClassName = L"EasyCallNameDlg";
+    RegisterClassW(&wc);
+
 
     HWND hwnd = CreateWindowExW(0, L"EasyCallTeacherWnd", L"EasyCall 班级叫号系统 - 教师端",
                                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
@@ -1852,6 +1952,34 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int nShow) {
     TrayInit(hwnd);
     UpdateWindow(hwnd);
 
+    if (g_uiSnapPath.empty()) {
+        RECT mrc;
+        GetWindowRect(hwnd, &mrc);
+        HWND ndlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"EasyCallNameDlg", L"进入 EasyCall - 教师端",
+                                    WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                                    mrc.left + (mrc.right - mrc.left) / 2 - S(170),
+                                    mrc.top + (mrc.bottom - mrc.top) / 2 - S(100),
+                                    S(340), S(190), hwnd, nullptr, hInst, nullptr);
+        if (ndlg) {
+            EnableWindow(hwnd, FALSE);
+            MSG nm;
+            while (IsWindow(ndlg)) {
+                BOOL got = GetMessageW(&nm, nullptr, 0, 0);
+                if (got <= 0) {
+                    if (got == 0) PostQuitMessage((int)nm.wParam);
+                    break;
+                }
+                TranslateMessage(&nm);
+                DispatchMessageW(&nm);
+            }
+            EnableWindow(hwnd, TRUE);
+            SetForegroundWindow(hwnd);
+        }
+        if (TrimW(g_teacherName).empty()) g_teacherName = L"教师";
+        IniSet(L"net", L"teacher_name", g_teacherName);
+    } else {
+        g_teacherName = L"测试教师";
+    }
 
     g_stop.store(false);
     g_chatSender = TeacherSendChat;

@@ -37,7 +37,7 @@ std::string TcpRecvFrame(SOCKET s, int timeoutMs, bool* ok);
 
 
 
-std::string BuildCallPayload(const std::wstring& place,
+std::string BuildCallPayload(const std::wstring& place, const std::wstring& teacher,
                              const std::vector<std::wstring>& items, std::string* callIdOut);
 std::vector<std::string> SplitLines(const std::string& s);
 std::vector<std::string> SplitTabs(const std::string& s);

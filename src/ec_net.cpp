@@ -1,21 +1,21 @@
 
 #include "ec_common.h"
-#include <winhttp.h>
+#include <curl/curl.h>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #pragma comment(lib, "ws2_32.lib")
-#pragma comment(lib, "winhttp.lib")
 
 
+bool EcNetStart() {
+    WSADATA d;
+    if (WSAStartup(MAKEWORD(2, 2), &d) != 0) return false;
+    return curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
+}
 
 
-
-bool EcNetStart() { WSADATA d; return WSAStartup(MAKEWORD(2, 2), &d) == 0; }
-
-
-
-void EcNetStop()  { WSACleanup(); }
+void EcNetStop()  { curl_global_cleanup(); WSACleanup(); }
 
 
 
@@ -189,10 +189,10 @@ std::vector<std::string> SplitTabs(const std::string& s) {
 
 
 
-std::string BuildCallPayload(const std::wstring& place,
+std::string BuildCallPayload(const std::wstring& place, const std::wstring& teacher,
                              const std::vector<std::wstring>& items, std::string* callIdOut) {
     std::string callId = NowStampMs();
-    std::string out = "CALL\n" + callId + "\n" + WU8(place) + "\n";
+    std::string out = "CALL\n" + callId + "\n" + WU8(place) + "\n" + WU8(teacher) + "\n";
     for (auto& it : items) out += WU8(it) + "\n";
     if (callIdOut) *callIdOut = callId;
     return out;
@@ -340,131 +340,116 @@ std::vector<std::wstring> LocalIPv4s() {
 
 
 
-static HINTERNET g_httpSession = nullptr;
-static HINTERNET g_curRequest = nullptr;
+static std::atomic<long> g_abortGen{0};
+static thread_local long t_myGen = 0;
 
 
-
-
-void HttpAbortCurrent() {
-    HINTERNET h = (HINTERNET)InterlockedExchangePointer((PVOID volatile*)&g_curRequest, nullptr);
-    if (h) WinHttpCloseHandle(h);
+static int CurlProgressCb(void* userp, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    (void)userp;
+    if (g_abortGen.load(std::memory_order_acquire) != t_myGen) return 1;
+    return 0;
 }
 
 
+void HttpAbortCurrent() { g_abortGen.fetch_add(1, std::memory_order_release); }
 
-static bool EnsureSession() {
-    if (!g_httpSession)
-        g_httpSession = WinHttpOpen(L"EasyCall/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    return g_httpSession != nullptr;
+
+struct CurlSink {
+    std::string* body;
+    std::string* hdr;
+};
+
+
+static size_t CurlWriteCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    CurlSink* sink = (CurlSink*)userdata;
+    size_t total = size * nmemb;
+    if (sink->body->size() + total > EC_FRAME_MAX) return 0;
+    sink->body->append(ptr, total);
+    return total;
 }
 
 
-struct UrlParts { std::wstring host, path; INTERNET_PORT port; bool secure; };
-
-
-
-static bool ParseUrl(const std::wstring& url, UrlParts& p) {
-    size_t pos = url.find(L"://");
-    if (pos == std::wstring::npos) return false;
-    std::wstring scheme = url.substr(0, pos);
-    p.secure = (scheme == L"https");
-    std::wstring rest = url.substr(pos + 3);
-    size_t slash = rest.find(L'/');
-    std::wstring hostport = (slash == std::wstring::npos) ? rest : rest.substr(0, slash);
-    p.path = (slash == std::wstring::npos) ? L"/" : rest.substr(slash);
-    p.port = p.secure ? 443 : 80;
-    size_t colon = hostport.rfind(L':');
-    if (colon != std::wstring::npos && hostport.find(L']') == std::wstring::npos) {
-        p.host = hostport.substr(0, colon);
-        int prt = _wtoi(hostport.substr(colon + 1).c_str());
-        if (prt > 0 && prt < 65536) p.port = (INTERNET_PORT)prt;
-        else p.host = hostport;
-    } else {
-        p.host = hostport;
-    }
-    if (p.host.empty()) return false;
-    return true;
+static size_t CurlHeaderCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    CurlSink* sink = (CurlSink*)userdata;
+    size_t total = size * nmemb;
+    if (!sink->hdr) return total;
+    sink->hdr->append(ptr, total);
+    return total;
 }
 
 
-
-
-
-
-static bool HttpRequest(const wchar_t* verb, const std::wstring& url, const std::string& bodyUtf8,
+static bool HttpRequest(const char* verb, const std::wstring& url, const std::string& bodyUtf8,
                         std::string& respUtf8, std::wstring& err, int timeoutSec, std::string* respHdr) {
     respUtf8.clear(); err.clear();
-    if (!EnsureSession()) { err = L"WinHTTP 初始化失败"; return false; }
-    UrlParts up;
-    if (!ParseUrl(url, up)) { err = L"地址格式错误(需以 http:// 或 https:// 开头)"; return false; }
-    HINTERNET c = WinHttpConnect(g_httpSession, up.host.c_str(), up.port, 0);
-    if (!c) { err = L"无法连接服务器 " + up.host; return false; }
-    HINTERNET r = WinHttpOpenRequest(c, verb, up.path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                     WINHTTP_DEFAULT_ACCEPT_TYPES, up.secure ? WINHTTP_FLAG_SECURE : 0);
-    if (!r) { WinHttpCloseHandle(c); err = L"创建请求失败"; return false; }
-    InterlockedExchangePointer((PVOID volatile*)&g_curRequest, r);
-    WinHttpSetTimeouts(r, 8000, 8000, timeoutSec * 1000, timeoutSec * 1000);
-    const wchar_t* hdrs = WINHTTP_NO_ADDITIONAL_HEADERS;
-    std::wstring h;
-    if (!bodyUtf8.empty()) { h = L"Content-Type: application/x-www-form-urlencoded\r\n"; hdrs = h.c_str(); }
-    BOOL ok = WinHttpSendRequest(r, hdrs, (DWORD)-1, (LPVOID)bodyUtf8.data(), (DWORD)bodyUtf8.size(),
-                                 (DWORD)bodyUtf8.size(), 0);
-    if (ok) ok = WinHttpReceiveResponse(r, nullptr);
-    if (ok && respHdr) {
-
-        DWORD sz = 0;
-        WinHttpQueryHeaders(r, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
-                            nullptr, &sz, WINHTTP_NO_HEADER_INDEX);
-        if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && sz > 0) {
-            std::vector<wchar_t> buf(sz / 2 + 2);
-            if (WinHttpQueryHeaders(r, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
-                                    buf.data(), &sz, WINHTTP_NO_HEADER_INDEX))
-                *respHdr = WU8(buf.data());
-        }
+    std::string urlUtf8 = WU8(url);
+    if (urlUtf8.rfind("http://", 0) != 0 && urlUtf8.rfind("https://", 0) != 0) {
+        err = L"地址格式错误(需以 http:// 或 https:// 开头)";
+        return false;
     }
-    if (ok) {
+    t_myGen = g_abortGen.load(std::memory_order_acquire);
 
-        DWORD avail = 0;
-        std::string body;
-        while (WinHttpQueryDataAvailable(r, &avail) && avail > 0) {
-            std::vector<char> chunk(avail + 1);
-            DWORD read = 0;
-            if (!WinHttpReadData(r, chunk.data(), avail, &read) || read == 0) break;
-            body.append(chunk.data(), read);
-            if (body.size() > EC_FRAME_MAX) { ok = FALSE; break; }
-        }
-        respUtf8 = std::move(body);
+    CURL* c = curl_easy_init();
+    if (!c) { err = L"curl 初始化失败"; return false; }
+
+    curl_slist* headers = nullptr;
+    CurlSink sink = { &respUtf8, respHdr };
+    CURLcode rc;
+    if (!bodyUtf8.empty())
+        headers = curl_slist_append(nullptr, "Content-Type: application/x-www-form-urlencoded");
+
+    curl_easy_setopt(c, CURLOPT_URL, urlUtf8.c_str());
+    curl_easy_setopt(c, CURLOPT_USERAGENT, "EasyCall/1.0");
+    curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(c, CURLOPT_MAXREDIRS, 5L);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 8L);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, (long)timeoutSec);
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, CurlWriteCb);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &sink);
+    curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, CurlHeaderCb);
+    curl_easy_setopt(c, CURLOPT_HEADERDATA, &sink);
+    curl_easy_setopt(c, CURLOPT_XFERINFODATA, &sink);
+    curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, CurlProgressCb);
+    curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+    if (strcmp(verb, "POST") == 0) {
+        curl_easy_setopt(c, CURLOPT_POST, 1L);
+        curl_easy_setopt(c, CURLOPT_COPYPOSTFIELDS, bodyUtf8.c_str());
+        if (headers) curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
     }
-    if (!ok) {
-        DWORD e = GetLastError();
+
+    rc = curl_easy_perform(c);
+    curl_slist_free_all(headers);
+    if (rc == CURLE_OK) {
+        long code = 0;
+        curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+        if (code >= 400) {
+            wchar_t msg[256];
+            swprintf(msg, 256, L"服务器返回错误(HTTP %ld)", code);
+            err = msg;
+        }
+    } else if (rc == CURLE_ABORTED_BY_CALLBACK) {
+        err = L"网络请求已中断";
+    } else {
+        const char* es = curl_easy_strerror(rc);
         wchar_t msg[256];
-        swprintf(msg, 256, L"网络请求失败(错误 %lu)", e);
+        swprintf(msg, 256, L"网络请求失败(curl %d: %hs)", (int)rc, es ? es : "unknown");
         err = msg;
     }
-    InterlockedCompareExchangePointer((PVOID volatile*)&g_curRequest, nullptr, r);
-    WinHttpCloseHandle(r);
-    WinHttpCloseHandle(c);
-    return ok != FALSE;
+    curl_easy_cleanup(c);
+    return err.empty();
 }
-
-
-
-
 
 
 bool HttpPostForm(const std::wstring& url, const std::string& bodyUtf8,
                   std::string& respUtf8, std::wstring& err, int timeoutSec, std::string* respHdr) {
-    return HttpRequest(L"POST", url, bodyUtf8, respUtf8, err, timeoutSec, respHdr);
+    return HttpRequest("POST", url, bodyUtf8, respUtf8, err, timeoutSec, respHdr);
 }
-
-
 
 
 bool HttpGet(const std::wstring& url, std::string& respUtf8, std::wstring& err,
              int timeoutSec, std::string* respHdr) {
-    return HttpRequest(L"GET", url, std::string(), respUtf8, err, timeoutSec, respHdr);
+    return HttpRequest("GET", url, std::string(), respUtf8, err, timeoutSec, respHdr);
 }
 
 
