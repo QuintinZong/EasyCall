@@ -1,146 +1,54 @@
-name: Build and package
+name: Build
 
-# 触发条件:
-#   push   -> main/master (自动 Pre-Release), v* 标签 (自动正式 Release)
-#   PR     -> 仅构建 + Artifact
-#   手动   -> 选择发布模式 (none / prerelease / release)
 on:
   push:
     branches: [ main, master ]
-    tags: [ "v*" ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
-    inputs:
-      publish_mode:
-        description: 发布模式 (手动运行时选择)
-        required: true
-        default: none
-        type: choice
-        options:
-          - none          # 只构建并上传 Artifact, 不发布
-          - prerelease    # 发布/更新 Pre-Release (滚动 dev-build 标签)
-          - release       # 发布正式 Release (版本号取下方 "version", 留空自动 manual-v构建号)
-      version:
-        description: 正式 Release 版本号 (仅 release 模式有效, 例 v1.0)
-        required: false
-        default: ""
-        type: string
 
 permissions:
-  contents: write   # 自动发布 Release / Pre-Release 需要
+  contents: read
 
 jobs:
   build-windows:
     runs-on: windows-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup MSYS2 + MinGW-w64
-        uses: msys2/setup-msys2@v2
+      - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: false
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-binutils
-            mingw-w64-x86_64-winpthreads
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-winpthreads
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
 
-      - name: Build (调用与本地一致的 build.bat)
+      - name: Build
         shell: msys2 {0}
         run: |
+          set -e
+          git clone -q --depth 1 --branch curl-8_23_0 https://github.com/curl/curl
+          cmake -S curl -B cb -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/ucrt64 \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
+            -DCURL_USE_SCHANNEL=ON -DCURL_USE_OPENSSL=OFF -DCURL_ZLIB=OFF \
+            -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBPSL=OFF \
+            -DUSE_LIBIDN2=OFF -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON
+          cmake --build cb -q && cmake --install cb > /dev/null
+
+          cmake -S curl -B cv -G "Visual Studio 17 2022" -A x64 \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
+            -DCURL_USE_SCHANNEL=ON -DCURL_USE_OPENSSL=OFF -DCURL_ZLIB=OFF \
+            -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBPSL=OFF \
+            -DUSE_LIBIDN2=OFF -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON \
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build cv -q --config Release
+          test -f cv/lib/Release/libcurl.lib
+
+          export CURL_INC="$(cygpath -w "$PWD/curl/include")"
+          export CURL_MSVC="$(cygpath -w "$PWD/cv/lib/Release/libcurl.lib")"
           cmd.exe //c "build.bat -nopause"
-          ls -la dist
-
-      - name: Smoke test (自截图验证界面, 尽力而为)
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          function Run-Snap($exe, $out) {
-            $p = Start-Process "dist\$exe" -ArgumentList "--ui=$PWD\$out" -WorkingDirectory "dist" -PassThru
-            for ($i = 0; $i -lt 20 -and -not $p.HasExited; $i++) { Start-Sleep -Milliseconds 500 }
-            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
-            if (-not (Test-Path "$PWD\$out")) { "[WARN] $exe 界面截图未生成" }
-            else { "$exe UI OK -> $out" }
-          }
-          Run-Snap "EasyCall-Teacher.exe" "smoke_teacher.png"
-          Run-Snap "EasyCall-Board.exe"   "smoke_board.png"
-
-      - name: Clean runtime files and package zip
-        id: package
-        shell: pwsh
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          MODE: ${{ github.event.inputs.publish_mode }}
-          VERSION: ${{ github.event.inputs.version }}
-          RUN_NUM: ${{ github.run_number }}
-        run: |
-          Remove-Item dist\easycall.ini, dist\students.json, dist\uisnap.log -Force -ErrorAction SilentlyContinue
-          # 推导版本号: 标签推送=v标签名; 手动release=填写的版本号(或 manual-v构建号); 其余=dev-build
-          $ver = "dev-build"
-          if ($env:EVENT_NAME -eq "push" -and $env:REF_NAME.StartsWith("v")) { $ver = $env:REF_NAME }
-          elseif ($env:EVENT_NAME -eq "workflow_dispatch" -and $env:MODE -eq "release") {
-            $ver = if ($env:VERSION) { $env:VERSION } else { "manual-v$env:RUN_NUM" }
-          }
-          $zip = "EasyCall $ver Windows-x64.zip"
-          Compress-Archive -Path dist/* -DestinationPath $zip -Force
-          Get-Item $zip | Select-Object Name, Length | Format-Table -AutoSize | Out-String
-          "ZIPNAME=$zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: EasyCall-Windows-x64
-          path: ${{ steps.package.outputs.ZIPNAME }}
-          if-no-files-found: error
-          retention-days: 30
-
-      # ============ 自动发布通道 (push 触发) ============
-
-      - name: Publish Pre-Release (main 推送自动)
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: dev-build
-          name: "EasyCall Pre-Release #${{ github.run_number }}"
-          body: "Full Changelog: https://github.com/QuintinZong/EasyCall/commits/"
-          files: ${{ steps.package.outputs.ZIPNAME }}
-          draft: false
-          prerelease: true
-
-      - name: Publish Release (v* 标签)
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: EasyCall ${{ github.ref_name }}
-          body: "Full Changelog: https://github.com/QuintinZong/EasyCall/commits/"
-          files: ${{ steps.package.outputs.ZIPNAME }}
-          draft: false
-          prerelease: false
-
-      # ============ 手动发布通道 (workflow_dispatch) ============
-
-      - name: Publish Pre-Release (手动选择)
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_mode == 'prerelease'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: dev-build
-          name: "EasyCall Pre-Release #${{ github.run_number }} (手动)"
-          body: "Full Changelog: https://github.com/QuintinZong/EasyCall/commits/"
-          files: ${{ steps.package.outputs.ZIPNAME }}
-          draft: false
-          prerelease: true
-
-      - name: Publish Release (手动选择)
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_mode == 'release'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event.inputs.version != '' && github.event.inputs.version || format('manual-v{0}', github.run_number) }}
-          name: EasyCall ${{ github.event.inputs.version != '' && github.event.inputs.version || format('manual-v{0}', github.run_number) }}
-          body: "Full Changelog: https://github.com/QuintinZong/EasyCall/commits/"
-          files: ${{ steps.package.outputs.ZIPNAME }}
-          draft: false
-          prerelease: false
+          test -f dist/EasyCall-Teacher.exe && test -f dist/EasyCall-Board.exe
