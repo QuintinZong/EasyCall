@@ -280,7 +280,7 @@ jobs:
   build-macos:
     name: Build · macOS arm64 (教师端)
     needs: [ prepare ]
-    runs-on: macos-14            # Apple Silicon runner
+    runs-on: macos-latest        # Apple Silicon runner (macos-14 已下线)
     timeout-minutes: 30
     permissions:
       contents: write
