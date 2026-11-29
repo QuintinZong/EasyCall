@@ -1,12 +1,4 @@
 @echo off
-rem ============================================================
-rem  EasyCall °à¼¶½ÐºÅÏµÍ³ - Ò»¼ü¹¹½¨½Å±¾
-rem  ²úÎïÊä³ö: dist\EasyCall-Teacher.exe (½ÌÊ¦¶Ë)
-rem         dist\EasyCall-Board.exe  	  (½ÌÊÒ¶Ë)
-rem Gtihub¹¹½¨£º×Ô¶¯µ÷ÓÃbuild.bat -nopause
-rem  ËµÃ÷: Èô src\ ÏÂ´æÔÚ wintoastlib.h/.cpp, ½ÌÊÒ¶Ë×Ô¶¯¸ÄÓÃ MSVC ±àÒëÒÔÖ§³Ö WinToast Óë WinRT ÓïÒô
-rem  ×ÊÔ´: src\app_teacher.rc / src\app_board.rc ·Ö±ðÐ¯´øÁ½¶Ë¸÷×ÔµÄ exe Í¼±ê
-rem ============================================================
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
@@ -15,18 +7,18 @@ rem curl: installed in WinLibs toolchain (OpenXLSX-style). CI may override CURL_
 if not defined CURL_INC  set "CURL_INC=D:\WinLibs\mingw64\include"
 if not defined CURL_MSVC set "CURL_MSVC=D:\WinLibs\mingw64\lib\curl\libcurl-msvc.lib"
 set FLAGS=-std=c++17 -O2 -DUNICODE -D_UNICODE -DWINVER=0x0601 -D_WIN32_WINNT=0x0601 -D_WIN32_IE=0x0600 -municode -mwindows -static -pthread -DCURL_STATICLIB
-set LIBS=-lcomctl32 -lcomdlg32 -lws2_32 -lgdi32 -luser32 -lgdiplus -ladvapi32 -lcrypt32 -lsecur32 -lbcrypt -liphlpapi
+set LIBS=-lcomctl32 -lcomdlg32 -lws2_32 -lgdi32 -luser32 -lgdiplus -ladvapi32 -lcrypt32 -lsecur32 -lbcrypt -liphlpapi -luxtheme
 
 if not exist build mkdir build
 if not exist dist mkdir dist
 
 echo.
 echo ============================================
-echo    EasyCall ¹¹½¨¿ªÊ¼...
+echo    EasyCall ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ê¼...
 echo ============================================
 echo.
 
-echo [1/3] ±àÒë×ÊÔ´(½ÌÊ¦¶Ë/½ÌÊÒ¶ËÍ¼±ê·Ö¿ª)...
+echo [1/3] ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ô´(ï¿½ï¿½Ê¦ï¿½ï¿½/ï¿½ï¿½ï¿½Ò¶ï¿½Í¼ï¿½ï¿½Ö¿ï¿½)...
 set "MT="
 for /f "usebackq delims=" %%m in (`dir /b /o-n "C:\Program Files (x86)\Windows Kits\10\bin" 2^>nul`) do (
     if not defined MT if exist "C:\Program Files (x86)\Windows Kits\10\bin\%%m\x64\mt.exe" set "MT=C:\Program Files (x86)\Windows Kits\10\bin\%%m\x64\mt.exe"
@@ -42,40 +34,47 @@ if errorlevel 1 goto :err
 windres src\app_board.rc -O coff -o build\app_board.res
 if errorlevel 1 goto :err
 
-echo [2/3] ¹¹½¨½ÌÊ¦¶Ë...
-g++ %FLAGS% src\teacher.cpp src\ec_net.cpp src\ec_xlsx.cpp build\app_teacher.res -o dist\EasyCall-Teacher.exe -lcurl %LIBS%
+echo [2/3] ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ê¦ï¿½ï¿½...
+g++ %FLAGS% src\teacher.cpp src\ec_net.cpp src\ec_update.cpp src\ec_xlsx.cpp build\app_teacher.res -o dist\EasyCall-Teacher.exe -lcurl %LIBS%
 if errorlevel 1 goto :err
 if defined MT (
     "%MT%" -nologo -manifest src\app.manifest -outputresource:"dist\EasyCall-Teacher.exe;#1"
     if errorlevel 1 goto :err
 )
 
-echo [3/3] ¹¹½¨°à¼¶´óÆÁ¶Ë...
+rem updater.exe: standalone online updater spawned by Teacher/Board to download &amp; replace
+if not exist src\ec_update.cpp goto :skip_updater
+g++ %FLAGS% src\updater.cpp src\ec_update.cpp src\ec_net.cpp -o dist\updater.exe -lcurl %LIBS%
+if errorlevel 1 goto :err
+:skip_updater
+
+echo [3/3] ï¿½ï¿½ï¿½ï¿½ï¿½à¼¶ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½...
 if not exist src\wintoastlib.cpp goto :board_mingw
-rem ---- ¼ì²âµ½ WinToast ¿â: ²éÕÒ Visual Studio(¿âÒÀÀµ MSVC µÄ WRL) ----
+rem ---- ï¿½ï¿½âµ½ WinToast ï¿½ï¿½: ï¿½ï¿½ï¿½ï¿½ Visual Studio(ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ MSVC ï¿½ï¿½ WRL) ----
 set "MSVCDIR="
 for /f "usebackq tokens=*" %%i in (`"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath 2^>nul`) do set "MSVCDIR=%%i"
 if exist "%MSVCDIR%\VC\Auxiliary\Build\vcvars64.bat" goto :board_msvc
 goto :board_mingw
 
 :board_msvc
-echo    Ê¹ÓÃ MSVC ¹¹½¨(º¬ WinToast Í¨Öª)...
+echo    Ê¹ï¿½ï¿½ MSVC ï¿½ï¿½ï¿½ï¿½(ï¿½ï¿½ WinToast Í¨Öª)...
 call "%MSVCDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul
-cl /nologo /utf-8 /permissive- /std:c++17 /O2 /MT /EHsc /DUNICODE /D_UNICODE /DWINVER=0x0601 /D_WIN32_WINNT=0x0A00 /D_WIN32_IE=0x0600 /DHAVE_WINTOAST /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS /I"%CURL_INC%" /DCURL_STATICLIB src\board.cpp src\ec_net.cpp src\wintoastlib.cpp src\ec_speech_winrt.cpp build\app_board.res /Fe:dist\EasyCall-Board.exe /link /SUBSYSTEM:WINDOWS "%CURL_MSVC%" user32.lib gdi32.lib comctl32.lib comdlg32.lib ws2_32.lib crypt32.lib secur32.lib bcrypt.lib iphlpapi.lib ole32.lib shell32.lib propsys.lib runtimeobject.lib advapi32.lib gdiplus.lib shlwapi.lib windowsapp.lib
+cl /nologo /utf-8 /permissive- /std:c++17 /O2 /MT /EHsc /DUNICODE /D_UNICODE /DWINVER=0x0601 /D_WIN32_WINNT=0x0A00 /D_WIN32_IE=0x0600 /DHAVE_WINTOAST /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS /I"%CURL_INC%" /DCURL_STATICLIB src\board.cpp src\ec_net.cpp src\ec_update.cpp src\wintoastlib.cpp src\ec_speech_winrt.cpp build\app_board.res /Fe:dist\EasyCall-Board.exe /link /SUBSYSTEM:WINDOWS "%CURL_MSVC%" user32.lib gdi32.lib comctl32.lib comdlg32.lib ws2_32.lib crypt32.lib secur32.lib bcrypt.lib iphlpapi.lib ole32.lib shell32.lib propsys.lib runtimeobject.lib advapi32.lib gdiplus.lib shlwapi.lib windowsapp.lib uxtheme.lib
 if errorlevel 1 goto :err
 goto :build_done
 
 :board_mingw
-echo    Ê¹ÓÃ MinGW ¹¹½¨(Î´¼¯³É WinToast)...
-g++ %FLAGS% src\board.cpp src\ec_net.cpp build\app_board.res -o dist\EasyCall-Board.exe -lcurl %LIBS%
+echo    Ê¹ï¿½ï¿½ MinGW ï¿½ï¿½ï¿½ï¿½(Î´ï¿½ï¿½ï¿½ï¿½ WinToast)...
+g++ %FLAGS% src\board.cpp src\ec_net.cpp src\ec_update.cpp build\app_board.res -o dist\EasyCall-Board.exe -lcurl %LIBS%
 if errorlevel 1 goto :err
 
 :build_done
 echo.
 echo ============================================
-echo   ¹¹½¨³É¹¦
-echo   ½ÌÊ¦¶Ë:   dist\EasyCall-Teacher.exe
-echo   ½ÌÊÒ¶Ë:   dist\EasyCall-Board.exe
+echo   ï¿½ï¿½ï¿½ï¿½ï¿½É¹ï¿½
+echo   ï¿½ï¿½Ê¦ï¿½ï¿½:   dist\EasyCall-Teacher.exe
+echo   ï¿½ï¿½ï¿½Ò¶ï¿½:   dist\EasyCall-Board.exe
+echo   ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½:   dist\updater.exe
 echo ============================================
 echo.
 if /i "%~1" NEQ "-nopause" pause
@@ -84,7 +83,7 @@ exit /b 0
 :err
 echo.
 echo ============================================
-echo   ¹¹½¨Ê§°Ü, Çë²é¿´´íÎóÐÅÏ¢
+echo   ï¿½ï¿½ï¿½ï¿½Ê§ï¿½ï¿½, ï¿½ï¿½é¿´ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ï¢
 echo ============================================
 echo.
 if /i "%~1" NEQ "-nopause" pause

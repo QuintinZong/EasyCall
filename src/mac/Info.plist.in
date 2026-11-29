@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleExecutable</key>
+    <string>EasyCall-Teacher</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.quintinzong.easycall.teacher</string>
+    <key>CFBundleName</key>
+    <string>EasyCall 教师端</string>
+    <key>CFBundleDisplayName</key>
+    <string>EasyCall 教师端</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.education</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <!-- macOS 15+ 局域网权限弹窗文案: 扫描教室大屏(UDP 广播)和直连大屏(TCP)都需要 -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>EasyCall 需要访问局域网, 以便扫描并连接教室大屏。</string>
+</dict>
+</plist>

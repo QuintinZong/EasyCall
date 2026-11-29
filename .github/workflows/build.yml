@@ -1,18 +1,157 @@
-name: Build
+name: Build / Release
 
 on:
   push:
     branches: [ main, master ]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - 'versions.json'
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      create_release:
+        description: '创建 Release 并上传产物（版本号取自 version.txt 第 1 行）'
+        required: true
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
 jobs:
+  # 读取并校验版本号；如要求发布，则创建 tag 与 Release（资产由后续 job 上传）
+  prepare:
+    name: Prepare · 版本校验 / 创建 Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      previous_tag: ${{ steps.previous.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VERSION="$(sed -n '1p' version.txt | tr -d ' \t\r\n')"
+          BASE_URL="$(sed -n '2p' version.txt | tr -d ' \t\r\n')"
+
+          if [ -z "$VERSION" ]; then
+            echo "::error file=version.txt::第 1 行必须是最新版本号，例如 1.5.1"
+            exit 1
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.]+)?$'; then
+            echo "::error file=version.txt::版本号格式非法: $VERSION（示例: 1.5.1 / 1.6.0-beta.1）"
+            exit 1
+          fi
+
+          HEADER_VERSION="$(grep -oP 'EC_VERSION\s*=\s*L"\K[^"]+' src/ec_update.h || true)"
+          if [ "$HEADER_VERSION" != "$VERSION" ]; then
+            echo "::error file=src/ec_update.h::版本号不一致: version.txt=$VERSION, EC_VERSION=$HEADER_VERSION"
+            exit 1
+          fi
+
+          if [ "${BASE_URL:0:4}" != "http" ]; then
+            echo "::error file=version.txt::第 2 行必须是下载基地址（https://.../releases/latest/download/）"
+            exit 1
+          fi
+          case "$BASE_URL" in
+            */) ;;
+            *)
+              echo "::error file=version.txt::下载基地址必须以 / 结尾: $BASE_URL"
+              exit 1
+              ;;
+          esac
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "已读取版本: $VERSION"
+
+          {
+            echo "### 版本 $VERSION"
+            echo ""
+            echo "- 版本来源: \`version.txt\` / \`src/ec_update.h\`（一致）"
+            echo "- 下载基地址: $BASE_URL"
+            echo "- 是否发布: ${CREATE_RELEASE:-false}"
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CREATE_RELEASE: ${{ inputs.create_release }}
+
+      - name: Find previous release
+        id: previous
+        if: inputs.create_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          PREV_TAG="$(gh release list --limit 100 --exclude-drafts --json tagName \
+            --jq "[.[] | .tagName | select(. != \"$TAG\")][0] // empty")"
+          echo "tag=$PREV_TAG" >> "$GITHUB_OUTPUT"
+          echo "上一版本: ${PREV_TAG:-<无>}"
+
+      - name: Create tag and release
+        if: inputs.create_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PREV_TAG: ${{ steps.previous.outputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="v$VERSION"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git tag -a "$TAG" -m "EasyCall $TAG"
+            git push origin "$TAG"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，复用该 Release（资产会被覆盖上传）"
+            exit 0
+          fi
+
+          python3 scripts/gen_release_notes.py \
+            --version "$VERSION" \
+            --prev-tag "$PREV_TAG" \
+            --repo "${{ github.repository }}" > release-notes.md
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+
+          # 先建草稿: 草稿不会成为 releases/latest, 资产没传完之前客户端看不到新版本;
+          # finalize 在 Windows / macOS 资产全部上传后才正式发布(见下方 finalize job)
+          FLAGS=(--draft --title "EasyCall v$VERSION" --notes-file release-notes.md)
+          if [[ "$VERSION" == *-* ]]; then
+            FLAGS+=(--prerelease)
+            echo "版本号含预发布标记，将以 prerelease 发布（不会更新 latest，自动更新不会推送）"
+          fi
+
+          gh release create "$TAG" "${FLAGS[@]}"
+
   build-windows:
+    name: Build · Windows x86_64
+    needs: [ prepare ]
     runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -21,35 +160,266 @@ jobs:
           msystem: UCRT64
           update: false
           install: >-
-            git
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-binutils
             mingw-w64-ucrt-x86_64-winpthreads
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
 
+      - name: libcurl (MSVC, static /MT)
+        shell: pwsh
+        run: |
+          git clone -q --depth 1 --branch curl-8_23_0 https://github.com/curl/curl
+          cmake -S curl -B cv -G "Visual Studio 17 2022" -A x64 `
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF `
+            -DCURL_USE_SCHANNEL=ON -DCURL_USE_OPENSSL=OFF -DCURL_ZLIB=OFF `
+            -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBPSL=OFF `
+            -DUSE_LIBIDN2=OFF -DUSE_NGHTTP2=OFF -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build cv --config Release
+          if (-not (Test-Path cv/lib/Release/libcurl.lib)) { throw "libcurl.lib missing" }
+          "CURL_MSVC=$env:GITHUB_WORKSPACE\cv\lib\Release\libcurl.lib" >> $env:GITHUB_ENV
+
       - name: Build
         shell: msys2 {0}
         run: |
           set -e
-          git clone -q --depth 1 --branch curl-8_23_0 https://github.com/curl/curl
           cmake -S curl -B cb -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/ucrt64 \
             -DBUILD_SHARED_LIBS=OFF -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
             -DCURL_USE_SCHANNEL=ON -DCURL_USE_OPENSSL=OFF -DCURL_ZLIB=OFF \
             -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBPSL=OFF \
-            -DUSE_LIBIDN2=OFF -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON
-          cmake --build cb -q && cmake --install cb > /dev/null
-
-          cmake -S curl -B cv -G "Visual Studio 17 2022" -A x64 \
-            -DBUILD_SHARED_LIBS=OFF -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
-            -DCURL_USE_SCHANNEL=ON -DCURL_USE_OPENSSL=OFF -DCURL_ZLIB=OFF \
-            -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBPSL=OFF \
-            -DUSE_LIBIDN2=OFF -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON \
-            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-          cmake --build cv -q --config Release
-          test -f cv/lib/Release/libcurl.lib
+            -DUSE_LIBIDN2=OFF -DUSE_NGHTTP2=OFF -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON
+          cmake --build cb && cmake --install cb > /dev/null
 
           export CURL_INC="$(cygpath -w "$PWD/curl/include")"
-          export CURL_MSVC="$(cygpath -w "$PWD/cv/lib/Release/libcurl.lib")"
           cmd.exe //c "build.bat -nopause"
-          test -f dist/EasyCall-Teacher.exe && test -f dist/EasyCall-Board.exe
+
+      - name: Verify outputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($f in @('dist/EasyCall-Teacher.exe', 'dist/EasyCall-Board.exe', 'dist/updater.exe')) {
+            if (-not (Test-Path $f)) { throw "缺少构建产物: $f" }
+            $item = Get-Item $f
+            "{0,-32} {1,10:N0} bytes" -f $item.Name, $item.Length
+          }
+
+      - name: Package
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = "EasyCall-v$env:VERSION-Windows-x86_64"
+          $stage = Join-Path $env:RUNNER_TEMP 'pkg'
+
+          Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item dist/EasyCall-Teacher.exe, dist/EasyCall-Board.exe, dist/updater.exe $stage
+          Copy-Item README.md $stage
+
+          Push-Location $stage
+          7z a -tzip -mx=9 -m0=LZMA "$env:GITHUB_WORKSPACE/$pkg.zip" * | Out-Null
+          Pop-Location
+
+          $files = @(
+            'dist/EasyCall-Teacher.exe',
+            'dist/EasyCall-Board.exe',
+            'dist/updater.exe',
+            "$pkg.zip"
+          )
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+            "$hash  $(Split-Path $f -Leaf)"
+          }
+          Set-Content -Path SHA256SUMS.txt -Value $lines -Encoding ascii
+          Get-Content SHA256SUMS.txt
+
+          "### SHA-256" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          foreach ($line in Get-Content SHA256SUMS.txt) { "- ``$line``" >> $env:GITHUB_STEP_SUMMARY }
+
+      - name: Upload to release
+        if: inputs.create_release == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "v$env:VERSION"
+          $assets = @(
+            'dist/EasyCall-Teacher.exe',
+            'dist/EasyCall-Board.exe',
+            'dist/updater.exe',
+            "EasyCall-v$env:VERSION-Windows-x86_64.zip",
+            'SHA256SUMS.txt'
+          )
+          foreach ($a in $assets) {
+            if (-not (Test-Path $a)) { throw "缺少资产: $a" }
+          }
+          # 单独上传 exe 是为了让 updater.exe 可以从 releases/latest/download/<资产名> 直接下载
+          # version.txt 不在这里传: 由 finalize 在所有平台资产就绪后最后上传
+          gh release upload $tag @assets --clobber
+          gh release view $tag --json url --jq '.url'
+
+      - name: Upload artifacts
+        if: inputs.create_release != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: EasyCall-v${{ needs.prepare.outputs.version }}-Windows-x86_64
+          path: |
+            dist/EasyCall-Teacher.exe
+            dist/EasyCall-Board.exe
+            dist/updater.exe
+            EasyCall-v${{ needs.prepare.outputs.version }}-Windows-x86_64.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  build-macos:
+    name: Build · macOS arm64 (教师端)
+    needs: [ prepare ]
+    runs-on: macos-14            # Apple Silicon runner
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build .app / dmg / zip
+        run: ARCH=arm64 bash scripts/build_mac.sh
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist-mac
+          shasum -a 256 "EasyCall-Teacher-macOS-arm64.zip" "EasyCall-Teacher-v$VERSION-macOS-arm64.dmg" > SHA256SUMS-macOS.txt
+          cat SHA256SUMS-macOS.txt
+          {
+            echo "### SHA-256 (macOS)"
+            echo ""
+            sed 's/^/- `/; s/$/`/' SHA256SUMS-macOS.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          APP="dist-mac/EasyCall 教师端.app"
+          file "$APP/Contents/MacOS/EasyCall-Teacher" | grep -q arm64
+          # 启动 5 秒确认不会立即崩溃
+          "$APP/Contents/MacOS/EasyCall-Teacher" & PID=$!
+          sleep 5
+          kill -0 "$PID"
+          kill "$PID"
+
+      - name: Upload to release
+        if: inputs.create_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # zip 资产名不带版本号: 在线更新从 releases/latest/download/<资产名> 下载
+          gh release upload "v$VERSION" \
+            dist-mac/EasyCall-Teacher-macOS-arm64.zip \
+            "dist-mac/EasyCall-Teacher-v$VERSION-macOS-arm64.dmg" \
+            dist-mac/SHA256SUMS-macOS.txt \
+            --clobber
+
+      - name: Upload artifacts
+        if: inputs.create_release != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: EasyCall-v${{ needs.prepare.outputs.version }}-macOS-arm64
+          path: |
+            dist-mac/*.dmg
+            dist-mac/*.zip
+            dist-mac/SHA256SUMS-macOS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  # 发布完成后汇总校验和，生成仓库根目录的 versions.json 并提交回默认分支
+  finalize:
+    name: Finalize · versions.json
+    needs: [ prepare, build-windows, build-macos ]
+    if: >-
+      always() &&
+      inputs.create_release == 'true' &&
+      needs.prepare.result == 'success' &&
+      needs.build-windows.result == 'success' &&
+      needs.build-macos.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Download released assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "v$VERSION" -D release-assets \
+            -p 'EasyCall-Teacher.exe' \
+            -p 'EasyCall-Board.exe' \
+            -p 'updater.exe' \
+            -p '*.zip' \
+            -p '*.dmg' \
+            -p 'SHA256SUMS*.txt'
+          ls -l release-assets
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="v$VERSION"
+          # version.txt 最后上传: 客户端靠它发现新版本, 它出现时所有平台的资产都已就绪
+          gh release upload "$TAG" version.txt --clobber
+          FLAGS=(--draft=false)
+          if [[ "$VERSION" != *-* ]]; then FLAGS+=(--latest); fi
+          gh release edit "$TAG" "${FLAGS[@]}"
+          gh release view "$TAG" --json url,isDraft,isPrerelease
+
+      - name: Generate versions.json
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/gen_versions_json.py \
+            --version "$VERSION" \
+            --assets release-assets \
+            --output versions.json \
+            --repo "${{ github.repository }}"
+          cat versions.json
+
+      - name: Commit versions.json
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add versions.json
+
+          if git diff --staged --quiet; then
+            echo "versions.json 无变化，跳过提交"
+            exit 0
+          fi
+
+          git commit -m "chore(release): 更新 versions.json 至 v$VERSION [skip ci]"
+          git pull --rebase origin "$DEFAULT_BRANCH"
+          git push origin "HEAD:$DEFAULT_BRANCH"
