@@ -36,11 +36,12 @@
 3. 流水线会自动完成：
    - **prepare**：校验版本 → 找到上一个 Release（用于生成变更日志对比链接）→ 创建 `vX.Y.Z` tag 与**草稿** Release（更新说明由 `scripts/gen_release_notes.py` 按 Conventional Commits 归类生成）。
    - **build-windows**：MSYS2/MinGW + MSVC 编译 → 校验产物 → 生成 zip 与 `SHA256SUMS.txt` → 上传到草稿。
-   - **build-macos**：`macos-14`（Apple 芯片）上运行 `scripts/build_mac.sh` → 生成 `.app`、dmg、zip 与 `SHA256SUMS-macOS.txt` → 启动冒烟测试 → 上传到草稿。
+   - **build-macos**：`macos-latest`（Apple 芯片）上运行 `scripts/build_mac.sh` → 生成 `.app`、dmg、zip 与 `SHA256SUMS-macOS.txt` → 启动冒烟测试 → 上传到草稿。
+     （`macos-14` 镜像已下线，用它会让 job 在分配到 runner 前被直接取消；同理若 macOS job 长时间 `queued` 后被取消，属于 GitHub 上 macOS runner 排队超时，重跑一次即可。）
    - **finalize**：两个平台都成功后，下载资产并生成 `versions.json` 提交回默认分支，最后上传 `version.txt`、正式发布（stable 同时设为 latest）。
 4. 到 Releases 页面检查更新说明、资产是否齐全，必要时用 `gh release edit` 修改说明。
 
-日常 push / PR 只执行 `prepare`（读版本）和 `build-windows`（编译 + 上传 Actions artifact，保留 14 天），**不会创建 Release**。
+日常 push / PR 只执行 `prepare`（读版本）和 `build-windows` / `build-macos`（编译 + 上传 Actions artifact，保留 14 天），**不会创建 Release**。
 
 ## 4. Release 资产清单
 
