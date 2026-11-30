@@ -12,8 +12,8 @@
 ## 下载与更新
 
 - 首次安装：到 [Releases](https://github.com/QuintinZong/EasyCall/releases/latest) 下载
-  `EasyCall-v<版本>-Windows-x86_64.zip`，解压后直接运行（无需安装）。
-- macOS 教师端：下载 `EasyCall-Teacher-v<版本>-macOS-arm64.dmg`，把「EasyCall 教师端」拖进「应用程序」。
+  `EasyCall-v<version>-Windows-x86_64.zip`，解压后直接运行。
+- macOS 教师端：下载 `EasyCall-Teacher-v<version>-macOS-arm64.dmg`，把「EasyCall 教师端」拖进「应用程序」。
   首次打开如提示"无法验证开发者"，见 [发布流程 · macOS 签名与公证](docs/RELEASING.md#macos-签名与公证)。
 - 已安装旧版：程序内「检查更新」会自动下载、按 SHA-256 校验后替换，失败会自动回滚并重新打开旧版本。
   Windows 请保留同目录下的 `updater.exe`；macOS 请把 App 放在「应用程序」文件夹里（下载目录中直接运行时无法自动更新）。
@@ -60,9 +60,9 @@
 
 ## 常见问题
 
-- **扫描不到教室大屏**：确认两端连的是同一个路由器/WiFi；部分网络禁止广播，
+- **扫描不到教室大屏**：确认两端连的是同一个WiFi；部分网络可能禁止广播，
   可手动输入大屏 IP；检查 Windows 防火墙是否放行 25800/25801 端口(首次运行弹窗点允许)。
-- **端口被占用**：在大屏端设置里切换一个端口(教师端地址里填写 `IP:端口`)。
+- **端口被占用**：在大屏端设置里切换一个端口(教师端地址里填写 `IP:host`)。
 
 ## 构建
 
@@ -79,5 +79,3 @@ Github Action构建：CI/自动调用用 `build.bat -nopause`。
 1. 同时修改 `version.txt` 第 1 行与 `src/ec_update.h` 的 `EC_VERSION`（CI 会校验一致性）；
 2. `Actions → Build / Release → Run workflow`，`create_release` 选 `true`；
 3. CI 自动打 tag、创建 Release、上传 exe/zip/校验和，并回写 `versions.json`。
-
-普通 push / PR 只编译并上传 Actions artifact，不会发布。

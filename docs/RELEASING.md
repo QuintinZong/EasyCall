@@ -1,6 +1,5 @@
 # 发布流程
 
-本仓库的 CI / 发布流程参考 [Ghost-Downloader-3](https://github.com/XiaoYouChR/Ghost-Downloader-3) 的思路：
 **手动触发 + 自动打 tag/建 Release + 构建产物直传 Release + 生成 versions.json 回写仓库**。
 产物：Windows x86_64（教师端 + 教室端 + 更新器）与 macOS arm64（教师端 .app，dmg/zip）。
 
@@ -123,13 +122,3 @@ open "dist-mac/EasyCall 教师端.app"
 | `stale.yml` | 标记并关闭长期无活动的 issue / PR，`🔍needs-info` 超 10 天无回复关闭 |
 | `title-check.yml` | 标题过于空泛时留言提醒并打 `🔍needs-info` |
 | `auto-confirmed.yml` | 维护者回复后自动加 `✅confirmed`、移除 `🔍needs-info` |
-
-## 9. 为什么没有做 hdiff 差分包
-
-Ghost-Downloader-3 的产物是数百 MB 的目录树，需要 HDiffPatch 差量更新；
-EasyCall 的单个 exe 只有 1~2 MB，`updater.exe` 全量下载更快也更简单。
-如果将来产物明显变大，可以照 GD3 的做法增加：
-
-1. 下载上一版本的 zip，用 `hdiffz` 生成 `patch-Windows-x86_64-<旧>-to-<新>.hdiff`；
-2. 随包附带 `hpatchz.exe`；
-3. 在 `versions.json` 里增加 `patches` 字段，并让 `updater.cpp` 先尝试差分下载。
