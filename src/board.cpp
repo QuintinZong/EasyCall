@@ -1,8 +1,10 @@
 
 #define _WIN32_IE 0x0600
 #include "ec_common.h"
+#include "ec_update.h"
 #include <windows.h>
 #include <commctrl.h>
+#include <uxtheme.h>
 #include <winsock2.h>
 
 
@@ -48,6 +50,7 @@ using namespace Gdiplus;
 #define WM_APP_CHAT    (WM_APP + 5)
 #define WM_APP_NOTIFY  (WM_APP + 6)
 #define WM_APP_TRAY    (WM_APP + 11)
+#define WM_APP_UPDATE  (WM_APP + 7)
 #define IDI_BOARD 1002
 
 
@@ -73,8 +76,9 @@ struct QCall { std::wstring place, teacher; std::vector<CallItem> items; };
 enum : INT_PTR { IDC_BTN_SETTINGS = 100, IDC_BTN_BLACK, IDC_BTN_CHAT, IDC_BTN_CLEAR,
        IDC_ED_MODE, IDC_ED_BASE, IDC_ED_ROOM, IDC_ED_PORT, IDC_ED_TITLE,
        IDC_CK_AUTOSTART, IDC_CK_TTS,
-       IDC_BTN_OK, IDC_BTN_CANCEL,
-       IDC_CHAT_LOG = 200, IDC_CHAT_INPUT, IDC_CHAT_SEND };
+       IDC_BTN_OK, IDC_BTN_CANCEL, IDC_BTN_UPDCHK,
+       IDC_CHAT_LOG = 200, IDC_CHAT_INPUT, IDC_CHAT_SEND,
+       IDC_UPD_OK = 120, IDC_UPD_LATER };
 
 
 static HINSTANCE g_hInst;
@@ -118,8 +122,7 @@ static void HandlePayload(const std::string& payload, bool fromTcp, SOCKET reply
 static void EnsureChatWindow(bool focus = true);
 static bool AutoStartSet(bool enable);
 
-
-
+static void DoUiSnap();
 
 static int S(int px) { return MulDiv(px, g_dpi, 96); }
 
@@ -165,9 +168,6 @@ static std::wstring MakeLine(const CallItem& it) {
     if (!it.cls.empty()) s += L"　(" + it.cls + L")";
     return s;
 }
-
-
-
 
 
 static std::wstring ChatFile() { return ExeDirW() + L"chat_board.json"; }
@@ -946,6 +946,131 @@ static void DlgLayout() {
     MoveWindow(GetDlgItem(g_dlg, IDC_CK_TTS), x, S(296), w, S(22), TRUE);
     MoveWindow(GetDlgItem(g_dlg, IDC_BTN_OK), x, S(324), S(120), S(32), TRUE);
     MoveWindow(GetDlgItem(g_dlg, IDC_BTN_CANCEL), x + S(160), S(324), S(120), S(32), TRUE);
+    MoveWindow(GetDlgItem(g_dlg, IDC_BTN_UPDCHK), x, S(362), S(120), S(28), TRUE);
+}
+
+
+
+// ================== 在线更新 ==================
+static std::atomic<bool> g_updChecking{false};
+static std::wstring g_updRemote;
+static HWND g_updDlg = nullptr;
+
+static void StartUpdateCheck(bool manual) {
+    if (g_updChecking.exchange(true)) return;
+    std::thread([manual] {
+        if (!manual) Sleep(2500);   // 避开启动峰值
+        std::wstring remote, err;
+        bool ok = EcUpdateCheck(remote, err);
+        int r = ok ? (EcVersionCompare(remote, EC_VERSION) > 0 ? 1 : 2) : 0;
+        PostMessageW(g_hwnd, WM_APP_UPDATE, MAKEWPARAM(r, manual ? 1 : 0),
+                     (LPARAM)new std::wstring(ok ? remote : err));
+    }).detach();
+}
+
+
+
+static LRESULT CALLBACK UpdDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE: {
+        HWND lbl = CreateWindowExW(0, L"STATIC",
+                (L"发现新版本  " + g_updRemote + L"    (当前 v" + EC_VERSION + L")").c_str(),
+                WS_CHILD | WS_VISIBLE, S(16), S(18), S(300), S(20), hwnd, nullptr, g_hInst, nullptr);
+        SendMessageW(lbl, WM_SETFONT, (WPARAM)MakeFont(11, FW_SEMIBOLD), TRUE);
+        HWND note = CreateWindowExW(0, L"STATIC",
+                L"点击[立即更新]将退出程序,\n由 updater 自动下载替换并重启",
+                WS_CHILD | WS_VISIBLE, S(16), S(44), S(300), S(34), hwnd, nullptr, g_hInst, nullptr);
+        SendMessageW(note, WM_SETFONT, (WPARAM)MakeFont(10, FW_NORMAL), TRUE);
+        {
+            HWND b = CreateWindowExW(0, L"BUTTON", L"立即更新",
+                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                     S(16), S(96), S(120), S(30), hwnd, (HMENU)IDC_UPD_OK,
+                                     g_hInst, nullptr);
+            SubmitButton(b);
+            SendMessageW(b, WM_SETFONT, (WPARAM)MakeFont(11, FW_SEMIBOLD), TRUE);
+        }
+        {
+            HWND b = CreateWindowExW(0, L"BUTTON", L"稍后",
+                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                     S(176), S(96), S(120), S(30), hwnd, (HMENU)IDC_UPD_LATER,
+                                     g_hInst, nullptr);
+            SubmitButton(b);
+            SendMessageW(b, WM_SETFONT, (WPARAM)MakeFont(11, FW_NORMAL), TRUE);
+        }
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        HBRUSH br = CreateSolidBrush(C_DBG);
+        FillRect(dc, &rc, br);
+        DeleteObject(br);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_CTLCOLORSTATIC:
+        return DarkCtlColor((HDC)wp, 0);
+    case WM_CTLCOLORBTN:
+        return DarkCtlColor((HDC)wp, 0);
+    case WM_DRAWITEM: {
+
+        DRAWITEMSTRUCT* d = (DRAWITEMSTRUCT*)lp;
+        if (d->CtlType == ODT_BUTTON) {
+            wchar_t txt[128];
+            GetWindowTextW(d->hwndItem, txt, 128);
+            bool ob = g_black;
+            g_black = false;
+            DrawDarkButton(d->hDC, d->rcItem, txt,
+                           g_hoverBtn == d->hwndItem,
+                           (d->itemState & ODS_SELECTED) != 0,
+                           MakeFont(11, FW_NORMAL));
+            g_black = ob;
+            return TRUE;
+        }
+        break;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDC_UPD_OK) {
+            std::wstring err;
+            if (!EcRunUpdater(L"EasyCall-Board.exe", err)) {
+                MessageBoxW(hwnd, (L"无法启动更新:\n" + err).c_str(), L"更新", MB_ICONERROR);
+                return 0;
+            }
+            DestroyWindow(hwnd);
+            DestroyWindow(g_hwnd);   // 退出程序, 释放文件锁, 由 updater 完成替换
+            return 0;
+        }
+        if (LOWORD(wp) == IDC_UPD_LATER) {
+            DestroyWindow(hwnd);   // 本次不更新, 下次启动会再提示
+            return 0;
+        }
+        break;
+    case WM_DESTROY:
+        g_updDlg = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+
+
+static void ShowUpdateDialog(const std::wstring& remote) {
+    if (g_updDlg && IsWindow(g_updDlg)) {
+        SetForegroundWindow(g_updDlg);
+        return;
+    }
+    g_updRemote = remote;
+    RECT rc;
+    GetWindowRect(g_hwnd, &rc);
+    g_updDlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"EasyCallBoardUpdDlg", L"EasyCall 更新",
+                               WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                               rc.left + (rc.right - rc.left) / 2 - S(180),
+                               rc.top + (rc.bottom - rc.top) / 2 - S(80),
+                               S(360), S(175), g_hwnd, nullptr, g_hInst, nullptr);
 }
 
 
@@ -990,6 +1115,7 @@ static LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                                       S(16), S(272), S(300), S(22), hwnd,
                                       (HMENU)IDC_CK_AUTOSTART, g_hInst, nullptr);
+            SetWindowTheme(ck, L"", L"");   // 退回经典样式, 否则主题文字固定黑色, DarkCtlColor 不生效
             SendMessageW(ck, WM_SETFONT, (WPARAM)MakeFont(11, FW_NORMAL), TRUE);
             SendMessageW(ck, BM_SETCHECK,
                          IniGet(L"board", L"autostart", L"1") == L"1" ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -1000,6 +1126,7 @@ static LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                                       S(16), S(296), S(300), S(22), hwnd,
                                       (HMENU)IDC_CK_TTS, g_hInst, nullptr);
+            SetWindowTheme(ck, L"", L"");   // 同上
             SendMessageW(ck, WM_SETFONT, (WPARAM)MakeFont(11, FW_NORMAL), TRUE);
             SendMessageW(ck, BM_SETCHECK,
                          IniGet(L"board", L"tts", L"1") == L"1" ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -1017,6 +1144,14 @@ static LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HWND b = CreateWindowExW(0, L"BUTTON", L"取消",
                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                                      S(176), S(324), S(120), S(32), hwnd, (HMENU)IDC_BTN_CANCEL,
+                                     g_hInst, nullptr);
+            SubmitButton(b);
+            SendMessageW(b, WM_SETFONT, (WPARAM)MakeFont(11, FW_NORMAL), TRUE);
+        }
+        {
+            HWND b = CreateWindowExW(0, L"BUTTON", L"检查更新",
+                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                     S(16), S(362), S(120), S(28), hwnd, (HMENU)IDC_BTN_UPDCHK,
                                      g_hInst, nullptr);
             SubmitButton(b);
             SendMessageW(b, WM_SETFONT, (WPARAM)MakeFont(11, FW_NORMAL), TRUE);
@@ -1103,6 +1238,11 @@ static LRESULT CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             DestroyWindow(hwnd);
             return 0;
         }
+        if (LOWORD(wp) == IDC_BTN_UPDCHK) {
+            DestroyWindow(hwnd);   // 先关闭设置再检查, 避免弹窗嵌套
+            StartUpdateCheck(true);
+            return 0;
+        }
         break;
     case WM_DESTROY:
 
@@ -1182,6 +1322,21 @@ static void ExtractToastIcon() {
     }
 }
 
+static std::wstring BuildSpeechText(const QCall& q) {
+    std::wstring names;
+    int n = 0;
+    for (auto& it : q.items) {
+        if (n >= 5) break;
+        if (it.name.empty()) continue;
+        if (n > 0) names += L"、";
+        names += it.name;
+        n++;
+    }
+    if ((int)q.items.size() > n)
+        names += L"等" + std::to_wstring((int)q.items.size()) + L"位同学";
+    return q.teacher + L"请" + names + L"小朋友到" + q.place;
+}
+
 #ifdef HAVE_WINTOAST
 
 
@@ -1242,20 +1397,7 @@ static void ToastCall(const QCall& q) {
         PostMessageW(g_hwnd, WM_APP_STATUS, 1, (LPARAM)new std::wstring(L"Toast已发送"));
 }
 
-static std::wstring BuildSpeechText(const QCall& q) {
-    std::wstring names;
-    int n = 0;
-    for (auto& it : q.items) {
-        if (n >= 5) break;
-        if (it.name.empty()) continue;
-        if (n > 0) names += L"、";
-        names += it.name;
-        n++;
-    }
-    if ((int)q.items.size() > n)
-        names += L"等" + std::to_wstring((int)q.items.size()) + L"位同学";
-    return q.teacher + L"请" + names + L"小朋友到" + q.place;
-}
+
 #else
 
 static void WinToastInit() {}
@@ -1454,6 +1596,23 @@ static LRESULT CALLBACK BoardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
+    case WM_APP_UPDATE: {
+
+        std::unique_ptr<std::wstring> t((std::wstring*)lp);
+        g_updChecking = false;
+        int r = LOWORD(wp);
+        bool manual = HIWORD(wp) != 0;
+        if (r == 1) {
+            SetStatus(L"检测到新版本 " + *t, false);
+            ShowUpdateDialog(*t);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (manual) {
+            MessageBoxW(hwnd, (r == 2 ? L"已是最新版本 (v" + *t + L")"
+                                      : L"检查更新失败:\n" + *t).c_str(),
+                        L"检查更新", r == 2 ? MB_ICONINFORMATION : MB_ICONWARNING);
+        }
+        return 0;
+    }
     case WM_ERASEBKGND:
         return 1;
     case WM_PRINT: {
@@ -1644,22 +1803,6 @@ static void DoUiSnap() {
 }
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int nShow) {
     g_hInst = hInst;
 
@@ -1711,6 +1854,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int nShow) {
         AutoStartSet(IniGet(L"board", L"autostart", L"1") == L"1");
     }
 
+    DeleteFileW((ExeDirW() + L"EasyCall-Board.exe.old").c_str());   // 清理上次更新残留
 
     WNDCLASSW wc;
     memset(&wc, 0, sizeof wc);
@@ -1740,6 +1884,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int nShow) {
     wc.lpszClassName = L"EasyCallChatWnd";
     RegisterClassW(&wc);
 
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = UpdDlgProc;
+    wc.hInstance = hInst;
+    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = nullptr;
+    wc.lpszClassName = L"EasyCallBoardUpdDlg";
+    RegisterClassW(&wc);
+
 
     HWND hwnd = CreateWindowExW(0, L"EasyCallBoardWnd", L"EasyCall 班级大屏",
                                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
@@ -1750,6 +1903,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int nShow) {
     ShowWindow(hwnd, SW_MAXIMIZE);
     TrayInit(hwnd);
     UpdateWindow(hwnd);
+
+    if (IniGet(L"update", L"autocheck", L"1") != L"0") StartUpdateCheck(false);
 
     g_chatSender = BoardSendChat;
 

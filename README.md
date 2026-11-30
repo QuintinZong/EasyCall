@@ -1,9 +1,24 @@
 # EasyCall 班级叫号系统
 
+[![Build / Release](https://github.com/QuintinZong/EasyCall/actions/workflows/build.yml/badge.svg)](https://github.com/QuintinZong/EasyCall/actions/workflows/build.yml)
+[![Latest Release](https://img.shields.io/github/v/release/QuintinZong/EasyCall?label=release)](https://github.com/QuintinZong/EasyCall/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/QuintinZong/EasyCall/total)](https://github.com/QuintinZong/EasyCall/releases)
+
 教师端一键叫号，班级大屏实时显示。
-适配**Windows系统**。
+教师端适配 **Windows** 与 **macOS（Apple 芯片）**；教室端（大屏）适配 **Windows**。
 
 技术栈：C++
+
+## 下载与更新
+
+- 首次安装：到 [Releases](https://github.com/QuintinZong/EasyCall/releases/latest) 下载
+  `EasyCall-v<版本>-Windows-x86_64.zip`，解压后直接运行（无需安装）。
+- macOS 教师端：下载 `EasyCall-Teacher-v<版本>-macOS-arm64.dmg`，把「EasyCall 教师端」拖进「应用程序」。
+  首次打开如提示"无法验证开发者"，见 [发布流程 · macOS 签名与公证](docs/RELEASING.md#macos-签名与公证)。
+- 已安装旧版：程序内「检查更新」会自动下载、按 SHA-256 校验后替换，失败会自动回滚并重新打开旧版本。
+  Windows 请保留同目录下的 `updater.exe`；macOS 请把 App 放在「应用程序」文件夹里（下载目录中直接运行时无法自动更新）。
+- 每个 Release 都附带 `SHA256SUMS.txt`，可用 `certutil -hashfile <文件> SHA256` 校验。
+- 版本元数据（版本号 / 大小 / SHA-256 / 下载地址）由 CI 在发布后写入仓库根目录的 `versions.json`。
 
 ## 文件说明
 
@@ -11,7 +26,10 @@
 |---|---|
 | `dist/EasyCall-Teacher.exe` | 教师端：导入名单、勾选叫号、发送清屏 |
 | `dist/EasyCall-Board.exe`   | 班级大屏端：全屏大字显示被叫学生 |
-| `build.bat`                 | 一键重新构建(需要 MinGW-w64) |
+| `dist/updater.exe`          | 在线更新器，与两端放在同一目录 |
+| `src/mac/`                  | macOS 教师端源码（AppKit），`scripts/build_mac.sh` 构建 |
+| `build.bat`                 | 一键重新构建(需要 MinGW-w64与拓展库) |
+| `version.txt`               | 版本号与下载基地址(发布时修改, 见 [发布流程](docs/RELEASING.md)) |
 
 ## 网络模式选择
 
@@ -23,7 +41,7 @@
 
 ~~模式二：服务器中转(教师与教室在不同网络，连接公网服务器作为跳板)~~
 
-***(怕服务器被打，暂不公开服务器端代码，但提供该选项，如有该方面需求可自行编写或求助AI)***
+***(暂不公开服务器端代码，但提供该选项，如有该方面需求可自行编写或求助AI)***
 
 ## 使用流程(教师端)
 
@@ -48,8 +66,18 @@
 
 ## 构建
 
-本地构建：双击 `build.bat`（构建完成窗口驻留，按任意键关闭）；
+本地构建：双击 `build.bat`；
 
 Github Action构建：CI/自动调用用 `build.bat -nopause`。
 
 需要 MinGW-w64 与 `windres`，产物输出至 `dist/`。
+
+## 发布
+
+发布通过 GitHub Actions 手动触发，流程详见 **[docs/RELEASING.md](docs/RELEASING.md)**：
+
+1. 同时修改 `version.txt` 第 1 行与 `src/ec_update.h` 的 `EC_VERSION`（CI 会校验一致性）；
+2. `Actions → Build / Release → Run workflow`，`create_release` 选 `true`；
+3. CI 自动打 tag、创建 Release、上传 exe/zip/校验和，并回写 `versions.json`。
+
+普通 push / PR 只编译并上传 Actions artifact，不会发布。

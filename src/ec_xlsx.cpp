@@ -1,9 +1,111 @@
 
 
 #include "ec_xlsx.h"
+#include <cstdint>
+#include <cwctype>
+
+// Windows 用系统 API; 其他平台(macOS 教师端)用下面的可移植实现。
+// 在 Windows 上定义 EC_XLSX_PORTABLE 可以测试可移植分支。
+#if defined(_WIN32) && !defined(EC_XLSX_PORTABLE)
 #include "ec_common.h"
 #include <windows.h>
-#include <cstdint>
+#define EC_XLSX_WIN32 1
+#else
+#include <cstdio>
+#if defined(__has_include)
+#if __has_include(<iconv.h>)
+#include <iconv.h>
+#define EC_XLSX_ICONV 1
+#endif
+#endif
+
+// UTF-8 <-> wstring(wchar_t 为 32 位的平台按 UTF-32, 16 位的按 UTF-16)
+static std::wstring U8W(const std::string& s) {
+    std::wstring out;
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = (unsigned char)s[i];
+        uint32_t cp;
+        int n;
+        if (c < 0x80) { cp = c; n = 1; }
+        else if ((c >> 5) == 6) { cp = c & 0x1F; n = 2; }
+        else if ((c >> 4) == 14) { cp = c & 0x0F; n = 3; }
+        else if ((c >> 3) == 30) { cp = c & 0x07; n = 4; }
+        else { out += (wchar_t)0xFFFD; i++; continue; }
+        if (i + n > s.size()) { out += (wchar_t)0xFFFD; break; }
+        bool bad = false;
+        for (int k = 1; k < n; k++) {
+            unsigned char cc = (unsigned char)s[i + k];
+            if ((cc >> 6) != 2) { bad = true; break; }
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        if (bad) { out += (wchar_t)0xFFFD; i++; continue; }
+        i += n;
+        if (sizeof(wchar_t) == 2 && cp >= 0x10000) {
+            cp -= 0x10000;
+            out += (wchar_t)(0xD800 + (cp >> 10));
+            out += (wchar_t)(0xDC00 + (cp & 0x3FF));
+        } else {
+            out += (wchar_t)cp;
+        }
+    }
+    return out;
+}
+
+static std::string WU8(const std::wstring& w) {
+    std::string out;
+    for (size_t i = 0; i < w.size(); i++) {
+        uint32_t cp = (uint32_t)w[i];
+        if (sizeof(wchar_t) == 2 && cp >= 0xD800 && cp < 0xDC00 && i + 1 < w.size()) {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + ((uint32_t)w[i + 1] - 0xDC00);
+            i++;
+        }
+        if (cp < 0x80) out += (char)cp;
+        else if (cp < 0x800) { out += (char)(0xC0 | (cp >> 6)); out += (char)(0x80 | (cp & 0x3F)); }
+        else if (cp < 0x10000) {
+            out += (char)(0xE0 | (cp >> 12)); out += (char)(0x80 | ((cp >> 6) & 0x3F));
+            out += (char)(0x80 | (cp & 0x3F));
+        } else {
+            out += (char)(0xF0 | (cp >> 18)); out += (char)(0x80 | ((cp >> 12) & 0x3F));
+            out += (char)(0x80 | ((cp >> 6) & 0x3F)); out += (char)(0x80 | (cp & 0x3F));
+        }
+    }
+    return out;
+}
+
+static bool IsValidUtf8(const std::string& s) {
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = (unsigned char)s[i];
+        int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        if (!n || i + n > s.size()) return false;
+        for (int k = 1; k < n; k++) if (((unsigned char)s[i + k] >> 6) != 2) return false;
+        i += n;
+    }
+    return true;
+}
+
+// 国内 Excel 另存的 CSV 常是 GBK(GB18030 是其超集)
+static bool GbkToUtf8(const std::string& s, std::string& out) {
+#ifdef EC_XLSX_ICONV
+    iconv_t cd = iconv_open("UTF-8", "GB18030");
+    if (cd == (iconv_t)-1) return false;
+    out.assign(s.size() * 2 + 16, '\0');
+    char* in = const_cast<char*>(s.data());
+    size_t inLeft = s.size();
+    char* o = &out[0];
+    size_t oLeft = out.size();
+    size_t r = iconv(cd, &in, &inLeft, &o, &oLeft);
+    iconv_close(cd);
+    if (r == (size_t)-1) return false;
+    out.resize(out.size() - oLeft);
+    return true;
+#else
+    (void)s; (void)out;
+    return false;
+#endif
+}
+#endif
 #include <cstring>
 #include <algorithm>
 #include <map>
@@ -545,6 +647,11 @@ static std::wstring CsvDecode(const std::string& s) {
     if (!s.empty() && (uint8_t)s[0] == 0xEF && s.size() > 2 &&
         (uint8_t)s[1] == 0xBB && (uint8_t)s[2] == 0xBF)
         return U8W(s.substr(3));
+#ifndef EC_XLSX_WIN32
+    if (IsValidUtf8(s)) return U8W(s);
+    std::string u;
+    return GbkToUtf8(s, u) ? U8W(u) : U8W(s);
+#else
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0) > 0)
         return U8W(s);
     int n = MultiByteToWideChar(936, 0, s.data(), (int)s.size(), nullptr, 0);
@@ -552,6 +659,7 @@ static std::wstring CsvDecode(const std::string& s) {
     std::wstring w(n, 0);
     MultiByteToWideChar(936, 0, s.data(), (int)s.size(), &w[0], n);
     return w;
+#endif
 }
 
 
@@ -599,6 +707,7 @@ bool ImportSpreadsheet(const std::wstring& path, std::vector<XRow>& out, std::ws
     std::wstring ext = (dot == std::wstring::npos) ? L"" : lower.substr(dot);
 
 
+#ifdef EC_XLSX_WIN32
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) { err = L"无法打开文件"; return false; }
@@ -611,6 +720,18 @@ bool ImportSpreadsheet(const std::wstring& path, std::vector<XRow>& out, std::ws
         CloseHandle(h); err = L"读取文件失败"; return false;
     }
     CloseHandle(h);
+#else
+    FILE* fp = fopen(WU8(path).c_str(), "rb");
+    if (!fp) { err = L"无法打开文件"; return false; }
+    fseek(fp, 0, SEEK_END);
+    long size = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (size <= 0 || size > 64L * 1024 * 1024) { fclose(fp); err = L"文件为空或过大"; return false; }
+    std::vector<uint8_t> data((size_t)size);
+    bool rdOk = fread(data.data(), 1, data.size(), fp) == data.size();
+    fclose(fp);
+    if (!rdOk) { err = L"读取文件失败"; return false; }
+#endif
 
     std::vector<XRow> rows;
     if (ext == L".csv" || ext == L".txt") {

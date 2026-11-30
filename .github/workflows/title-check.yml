@@ -1,0 +1,55 @@
+name: Title Check
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  check-title:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const isIssue = context.eventName === 'issues';
+            const target = isIssue ? context.payload.issue : context.payload.pull_request;
+            const title = (target.title || '').trim();
+            const invalid =
+              !title ||
+              /我的标题|My title|标题/i.test(title) ||
+              /^\[(Bug|Feature|Fix)\]\s*$/i.test(title);
+
+            if (!invalid) return;
+
+            const body = [
+              '请把标题改成对问题的简要描述（例如：`扫描不到教室大屏`），方便检索与排查。',
+              'Please update the title to a brief description of the problem.'
+            ].join('\n\n');
+
+            if (isIssue) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body
+              });
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                labels: ['🔍needs-info']
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body
+              });
+            }
