@@ -191,7 +191,7 @@ jobs:
           "CURL_MSVC=$($lib.FullName)" >> $env:GITHUB_ENV
           "libcurl.lib -> $($lib.FullName) ($($lib.Length) bytes)"
 
-      - name: Build
+      - name: Build (CMake via build.bat: MinGW + MSVC)
         shell: msys2 {0}
         run: |
           set -e
