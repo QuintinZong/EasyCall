@@ -5,7 +5,7 @@
 [![Downloads](https://img.shields.io/github/downloads/QuintinZong/EasyCall/total)](https://github.com/QuintinZong/EasyCall/releases)
 
 教师端一键叫号，班级大屏实时显示。
-教师端适配 **Windows** 与 **macOS（Apple 芯片）**；教室端（大屏）适配 **Windows**。
+教师端适配 **Windows** 与 **macOS（Apple Silicon）**；教室端（大屏）适配 **Windows**。
 
 技术栈：C++
 
@@ -14,7 +14,7 @@
 - 首次安装：到 [Releases](https://github.com/QuintinZong/EasyCall/releases/latest) 下载
   `EasyCall-v<version>-Windows-x86_64.zip`，解压后直接运行。
 - macOS 教师端：下载 `EasyCall-Teacher-v<version>-macOS-arm64.dmg`，把「EasyCall 教师端」拖进「应用程序」。
-  首次打开如提示"无法验证开发者"，见 [发布流程 · macOS 签名与公证](docs/RELEASING.md#macos-签名与公证)。
+  首次打开如提示"无法验证开发者"，见 [macOS 签名与公证](docs/RELEASING.md#macos-签名与公证)。
 - 已安装旧版：程序内「检查更新」会自动下载、按 SHA-256 校验后替换，失败会自动回滚并重新打开旧版本。
   Windows 请保留同目录下的 `updater.exe`；macOS 请把 App 放在「应用程序」文件夹里（下载目录中直接运行时无法自动更新）。
 - 每个 Release 都附带 `SHA256SUMS.txt`，可用 `certutil -hashfile <文件> SHA256` 校验。
@@ -27,8 +27,10 @@
 | `dist/EasyCall-Teacher.exe` | 教师端：导入名单、勾选叫号、发送清屏 |
 | `dist/EasyCall-Board.exe`   | 班级大屏端：全屏大字显示被叫学生 |
 | `dist/updater.exe`          | 在线更新器，与两端放在同一目录 |
-| `src/mac/`                  | macOS 教师端源码（AppKit），`scripts/build_mac.sh` 构建 |
-| `build.bat`                 | 一键重新构建(需要 MinGW-w64与拓展库) |
+| `src/mac/`                  | macOS 教师端源码（AppKit） |
+| `CMakeLists.txt`            | CMake 构建脚本（Windows 与 macOS 共用） |
+| `build.bat`                 | Windows 一键构建（CMake + Ninja，需要 MinGW-w64） |
+| `scripts/build_mac.sh`      | macOS 打包脚本：调用 CMake 构建 `.app`，再签名并生成 dmg/zip |
 | `version.txt`               | 版本号与下载基地址(发布时修改, 见 [发布流程](docs/RELEASING.md)) |
 
 ## 网络模式选择
@@ -36,7 +38,10 @@
 **模式一：局域网直连(同一网络/教室WiFi，无需服务器)**
 1. 教室电脑运行 `EasyCall-Board.exe`(默认自动监听 25800 端口并广播自己)。
 2. 教师电脑运行 `EasyCall-Teacher.exe`，选择「局域网直连」，点击【扫描教室】自动找到大屏；
-   找不到时可手动输入大屏 IP(大屏顶部状态栏会显示本机 IP)。
+
+> [!TIP]
+> 找不到时可手动输入大屏 IP(大屏顶部状态栏会显示本机 IP)。
+
 3. 勾选学生 → 点击【叫号】。
 
 ~~模式二：服务器中转(教师与教室在不同网络，连接公网服务器作为跳板)~~
@@ -66,15 +71,50 @@
 
 ## 构建
 
-本地构建：双击 `build.bat`；
+项目统一使用 **CMake（≥ 3.21）** 构建，需要 C++17 编译器。版本号由 `src/ec_update.h` 的 `EC_VERSION` 自动读取。
 
-Github Action构建：CI/自动调用用 `build.bat -nopause`。
+### Windows
 
-需要 MinGW-w64 与 `windres`，产物输出至 `dist/`。
+一键构建：双击 `build.bat`（CI 调用 `build.bat -nopause`）。
+
+手动构建：
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+产物输出至 `dist/`：`EasyCall-Teacher.exe`、`EasyCall-Board.exe`、`updater.exe`。
+
+- 依赖：CMake、Ninja、MinGW-w64（`g++` / `windres`）。
+- `build.bat` 会优先用 **MSVC** 编译班级大屏端以启用 WinToast（WinRT 通知/语音）；
+  没有 Visual Studio 时自动用 MinGW 构建（无 WinToast，退回普通通知）。
+- 只构建部分目标可加 `-DEC_BUILD_TEACHER=OFF`、`-DEC_BUILD_BOARD=OFF` 或 `-DEC_BUILD_UPDATER=OFF`。
+- libcurl 默认自动查找；也可通过 `-DCURL_INCLUDE_DIR=... -DCURL_LIBRARY=...` 指定，
+  或设置环境变量 `CURL_INC` / `CURL_MSVC`。
+
+### macOS
+
+```bash
+ARCH=arm64 scripts/build_mac.sh      # Apple Silicon，默认
+ARCH=x86_64 scripts/build_mac.sh     # Intel
+ARCH=universal scripts/build_mac.sh  # 通用二进制
+```
+
+脚本内部调用 CMake 生成 `dist-mac/EasyCall 教师端.app`，然后完成签名、zip 与 dmg 打包。
+只需要编译 `.app` 时可直接运行：
+
+```bash
+cmake -S . -B build-mac -DCMAKE_BUILD_TYPE=Release
+cmake --build build-mac
+```
+
+需要 Xcode Command Line Tools（`xcode-select --install`）与 CMake，使用系统 libcurl。
+
+GitHub Actions 构建：Windows 调用 `build.bat -nopause`，macOS 调用 `scripts/build_mac.sh`；
+两者最终都使用仓库根目录的 `CMakeLists.txt`。
 
 ## 发布
-
-发布通过 GitHub Actions 手动触发，流程详见 **[docs/RELEASING.md](docs/RELEASING.md)**：
 
 1. 同时修改 `version.txt` 第 1 行与 `src/ec_update.h` 的 `EC_VERSION`（CI 会校验一致性）；
 2. `Actions → Build / Release → Run workflow`，`create_release` 选 `true`；
