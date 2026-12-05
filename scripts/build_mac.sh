@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # 构建 macOS 教师端: dist-mac/EasyCall 教师端.app + dmg(首次安装) + zip(在线更新用)
+# 实际编译由仓库根目录的 CMakeLists.txt 完成, 本脚本负责架构选择、签名与打包。
 #
 # 用法: scripts/build_mac.sh            # 默认 arm64 (M 系列芯片)
 #       ARCH=x86_64 scripts/build_mac.sh   # Intel
 #       ARCH=universal scripts/build_mac.sh
 #
-# 依赖: Xcode Command Line Tools (xcode-select --install), 无需第三方库(使用系统 libcurl)
+# 依赖: Xcode Command Line Tools (xcode-select --install) + CMake 3.21+, 无需第三方库(使用系统 libcurl)
 # 签名: 默认 ad-hoc 签名(Apple 芯片上的程序必须至少有它);
 #       设置 MAC_SIGN_IDENTITY="Developer ID Application: ..." 时改用正式证书签名。
 set -euo pipefail
@@ -16,41 +17,32 @@ VERSION="$(grep -oE 'EC_VERSION = L"[^"]+"' src/ec_update.h | sed -E 's/.*L"([^"
 [ -n "$VERSION" ] || { echo "无法从 src/ec_update.h 读取 EC_VERSION" >&2; exit 1; }
 
 case "$ARCH" in
-  arm64|x86_64) ARCH_FLAGS=(-arch "$ARCH") ;;
-  universal)    ARCH_FLAGS=(-arch arm64 -arch x86_64) ;;
+  arm64|x86_64) CMAKE_ARCH="$ARCH" ;;
+  universal)    CMAKE_ARCH="arm64;x86_64" ;;
   *) echo "未知 ARCH: $ARCH" >&2; exit 1 ;;
 esac
 
 APP_NAME="EasyCall 教师端"
 OUT=dist-mac
 APP="$OUT/$APP_NAME.app"
+BUILT_APP="$OUT/EasyCall-Teacher.app"
 BUILD=build-mac
 rm -rf "$OUT" "$BUILD"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$BUILD"
+
+echo "==> 配置 EasyCall-Teacher v$VERSION ($ARCH)"
+cmake -S . -B "$BUILD" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_OSX_ARCHITECTURES="$CMAKE_ARCH" \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+  -DEC_MAC_ARCH="$ARCH" \
+  -DEC_MAC_OUTPUT_DIR="$PWD/$OUT"
 
 echo "==> 编译 EasyCall-Teacher v$VERSION ($ARCH)"
-COMMON=(-O2 -Wall -mmacosx-version-min=11.0 "${ARCH_FLAGS[@]}"
-        -DEC_VERSION_STR="\"$VERSION\"" -DEC_MAC_ARCH="\"$ARCH\"")
-clang++ -std=c++17 "${COMMON[@]}" -c src/mac/ec_core.cpp -o "$BUILD/ec_core.o"
-clang++ -std=c++17 "${COMMON[@]}" -c src/ec_xlsx.cpp -o "$BUILD/ec_xlsx.o"
-clang++ -std=c++17 -fobjc-arc "${COMMON[@]}" -c src/mac/teacher_mac.mm -o "$BUILD/teacher_mac.o"
-clang++ "${ARCH_FLAGS[@]}" -mmacosx-version-min=11.0 "$BUILD/ec_core.o" "$BUILD/ec_xlsx.o" "$BUILD/teacher_mac.o" \
-  -framework Cocoa -lcurl -liconv \
-  -o "$APP/Contents/MacOS/EasyCall-Teacher"
+cmake --build "$BUILD" --parallel
 
-echo "==> 生成 Info.plist / 图标"
-sed "s/@VERSION@/$VERSION/g" src/mac/Info.plist.in > "$APP/Contents/Info.plist"
-plutil -lint "$APP/Contents/Info.plist" >/dev/null
-
-ICON_PNG=icon/Teacher.png   # 256x256, 由 Teacher.ico 内嵌的 PNG 导出
-ICONSET="$BUILD/AppIcon.iconset"
-mkdir -p "$ICONSET"
-for s in 16 32 128 256 512; do
-  sips -z $s $s "$ICON_PNG" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
-  d=$((s * 2))
-  sips -z $d $d "$ICON_PNG" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
-done
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+[ -d "$BUILT_APP" ] || { echo "构建产物不存在: $BUILT_APP" >&2; exit 1; }
+# CMake 使用固定的英文 App 名, 这里改成面向用户的中文名(Info.plist 里已声明可执行文件名)
+mv "$BUILT_APP" "$APP"
 
 echo "==> 签名"
 if [ -n "${MAC_SIGN_IDENTITY:-}" ]; then
