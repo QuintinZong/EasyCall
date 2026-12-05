@@ -15,7 +15,7 @@
 #include "ec_core.h"
 
 #ifndef EC_VERSION_STR
-#error "EC_VERSION_STR 未定义: 请用 scripts/build_mac.sh 构建(从 src/ec_update.h 读取版本号)"
+#error "EC_VERSION_STR 未定义: 请用 CMake 构建(scripts/build_mac.sh 从 src/ec_update.h 读取版本号)"
 #endif
 #ifndef EC_MAC_ARCH
 #define EC_MAC_ARCH "arm64"

@@ -1,3 +1,5 @@
+#ifndef EC_RC_NO_MANIFEST
 1 24 "app.manifest"
+#endif
 1002 ICON "icon/Board.ico"
 1003 RCDATA "icon/Board.png"

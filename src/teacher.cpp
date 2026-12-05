@@ -7,6 +7,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <winsock2.h>
+#include <objbase.h>
 
 typedef ULONG PROPID;
 #include <gdiplus.h>
