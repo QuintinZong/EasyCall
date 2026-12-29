@@ -1,4 +1,4 @@
-// EasyCall 教师端(macOS 版) —— AppKit 界面层
+// EasyCall 教师端(macOS 版) —— SwiftUI 主窗口与 AppKit 控制器
 // 功能与 Windows 端 EasyCall-Teacher.exe 对齐: 导入 Excel/CSV 名单、手动添加、勾选叫号、清屏、黑屏、
 // 通知大屏、对话、局域网扫描/直连、服务器中转(含测试连接)、叫号历史、菜单栏图标、在线更新。
 #import <Cocoa/Cocoa.h>
@@ -113,10 +113,9 @@ static NSTextField* Label(NSString* s, NSRect r) {
 }
 
 // 左上角为原点的容器, 坐标与 Windows 版布局一致
-@interface FlipView : NSView
-@end
-@implementation FlipView
-- (BOOL)isFlipped { return YES; }
+@interface ECTeacherUI : NSObject
++ (NSView*)makeView:(NSDictionary<NSString*, NSView*>*)controls relay:(BOOL)relay
+          showClass:(BOOL)showClass perform:(void (^)(NSString*))perform;
 @end
 
 // ================== 应用 ==================
@@ -127,11 +126,11 @@ static NSTextField* Label(NSString* s, NSRect r) {
 
 @implementation AppDelegate {
     NSWindow* _win;
-    FlipView* _root;
+
     NSMutableDictionary<NSString*, NSView*>* _ctl;   // 布局用: 名称 -> 控件
     NSTableView* _table;
     NSTableView* _histTable;
-    NSButton *_rbLan, *_rbRelay, *_ckCls;
+    BOOL _relay, _showClass;
     NSComboBox* _comboBoard;
     NSTextField *_edBase, *_edRoom, *_edPlace, *_status;
     NSStatusItem* _statusItem;
@@ -175,7 +174,6 @@ static NSTextField* Label(NSString* s, NSRect r) {
     [self buildStatusItem];
     [self loadStudents];
     [self startNet];
-    [self layout];
     [self updateStatus];
 
     _tStatus = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(updateStatus) userInfo:nil repeats:YES];
@@ -275,7 +273,6 @@ static NSTextField* Label(NSString* s, NSRect r) {
     NSButton* b = [NSButton buttonWithTitle:title target:self action:sel];
     b.bezelStyle = NSBezelStyleRounded;
     b.controlSize = NSControlSizeLarge;
-    [_root addSubview:b];
     _ctl[key] = b;
     return b;
 }
@@ -284,7 +281,6 @@ static NSTextField* Label(NSString* s, NSRect r) {
     NSTextField* f = [[NSTextField alloc] initWithFrame:NSZeroRect];
     f.stringValue = NS(v);
     f.delegate = self;
-    [_root addSubview:f];
     _ctl[key] = f;
     return f;
 }
@@ -292,7 +288,6 @@ static NSTextField* Label(NSString* s, NSRect r) {
 - (NSTextField*)label:(NSString*)s key:(NSString*)key bold:(BOOL)bold {
     NSTextField* l = [NSTextField labelWithString:s];
     if (bold) l.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
-    [_root addSubview:l];
     _ctl[key] = l;
     return l;
 }
@@ -302,7 +297,6 @@ static NSTextField* Label(NSString* s, NSRect r) {
     sv.hasVerticalScroller = YES;
     sv.borderType = NSBezelBorder;
     sv.documentView = t;
-    [_root addSubview:sv];
     _ctl[key] = sv;
     return sv;
 }
@@ -317,32 +311,8 @@ static NSTextField* Label(NSString* s, NSRect r) {
     _win.delegate = self;
     _win.releasedWhenClosed = NO;
     _win.minSize = NSMakeSize(1000, 600);
-    _root = [[FlipView alloc] initWithFrame:NSMakeRect(0, 0, 1150, 720)];
-    _win.contentView = _root;
-
-    // 第一行: 名单管理
-    [self button:@"导入Excel" action:@selector(doImport:) key:@"import"];
-    [self button:@"手动添加" action:@selector(showAdd:) key:@"manual"];
-    [self button:@"全选" action:@selector(selAll:) key:@"selall"];
-    [self button:@"全不选" action:@selector(selNone:) key:@"selnone"];
-    [self button:@"反选" action:@selector(selInvert:) key:@"invert"];
-    [self button:@"删除选中" action:@selector(delChecked:) key:@"del"];
-    [self button:@"对话" action:@selector(showChat:) key:@"chat"];
-    [self button:@"通知大屏" action:@selector(showNotify:) key:@"notify"];
-    [self button:@"检查更新" action:@selector(menuCheckUpdate:) key:@"upd"];
-
-    // 第二行: 叫号操作
-    NSButton* call = [self button:@"叫 号" action:@selector(onCall:) key:@"call"];
-    call.font = [NSFont boldSystemFontOfSize:17];
-    call.bezelColor = [NSColor controlAccentColor];
-    call.toolTip = @"⌘↩";
-    [self button:@"发送清屏" action:@selector(onClear:) key:@"clear"];
-    [self button:@"一键黑屏" action:@selector(onBlack:) key:@"black"];
-    _ckCls = [NSButton checkboxWithTitle:@"大屏显示班级/备注" target:self action:@selector(clsChanged:)];
-    _ckCls.state = CfgStr(@"net.show_cls", "1") != "0" ? NSControlStateValueOn : NSControlStateValueOff;
-    [_root addSubview:_ckCls];
-    _ctl[@"ckcls"] = _ckCls;
-    [self label:@"地点:" key:@"lblplace" bold:NO];
+    _relay = CfgStr(@"net.mode", "lan") == "relay";
+    _showClass = CfgStr(@"net.show_cls", "1") != "0";
     _edPlace = [self field:@"place" value:CfgStr(@"net.place", "台前")];
 
     // 学生名单
@@ -375,16 +345,6 @@ static NSTextField* Label(NSString* s, NSRect r) {
     [self scrollFor:_table key:@"lv"];
 
     // 右侧: 网络连接
-    [self label:@"网络连接" key:@"lblnet" bold:YES];
-    _rbLan = [NSButton radioButtonWithTitle:@"局域网直连" target:self action:@selector(modeChanged:)];
-    _rbRelay = [NSButton radioButtonWithTitle:@"服务器中转(跨网络)" target:self action:@selector(modeChanged:)];
-    bool relay = CfgStr(@"net.mode", "lan") == "relay";
-    _rbLan.state = relay ? NSControlStateValueOff : NSControlStateValueOn;
-    _rbRelay.state = relay ? NSControlStateValueOn : NSControlStateValueOff;
-    [_root addSubview:_rbLan];
-    [_root addSubview:_rbRelay];
-    _ctl[@"rblan"] = _rbLan;
-    _ctl[@"rbrelay"] = _rbRelay;
 
     _comboBoard = [[NSComboBox alloc] initWithFrame:NSZeroRect];
     _comboBoard.placeholderString = @"教室端 IP, 如 192.168.1.20";
@@ -394,18 +354,13 @@ static NSTextField* Label(NSString* s, NSRect r) {
         [_comboBoard addItemWithObjectValue:NS(host)];
         _comboBoard.stringValue = NS(host);
     }
-    [_root addSubview:_comboBoard];
     _ctl[@"combo"] = _comboBoard;
     [self button:@"扫描教室" action:@selector(doScan:) key:@"scan"];
 
-    [self label:@"服务器地址 (例: http://IP:host/)" key:@"lblbase" bold:NO];
     _edBase = [self field:@"base" value:CfgStr(@"net.relay_base", "")];
-    [self label:@"房间号(与大屏端一致)" key:@"lblroom" bold:NO];
     _edRoom = [self field:@"room" value:CfgStr(@"net.room", "101")];
-    [self button:@"测试连接" action:@selector(doTest:) key:@"test"];
 
     // 右侧: 叫号历史
-    [self label:@"叫号历史" key:@"lblhist" bold:YES];
     _histTable = [[NSTableView alloc] initWithFrame:NSZeroRect];
     _histTable.headerView = nil;
     NSTableColumn* hc = [[NSTableColumn alloc] initWithIdentifier:@"h"];
@@ -421,70 +376,36 @@ static NSTextField* Label(NSString* s, NSRect r) {
     _status.textColor = [NSColor secondaryLabelColor];
     _status.lineBreakMode = NSLineBreakByTruncatingTail;
 
+    __weak AppDelegate* weakSelf = self;
+    _win.contentView = [ECTeacherUI makeView:_ctl relay:_relay showClass:_showClass perform:^(NSString* action) {
+        AppDelegate* owner = weakSelf;
+        if (!owner) return;
+        if ([action isEqualToString:@"import"]) { [owner doImport:nil]; return; }
+        if ([action isEqualToString:@"manual"]) { [owner showAdd:nil]; return; }
+        if ([action isEqualToString:@"all"]) { [owner selAll:nil]; return; }
+        if ([action isEqualToString:@"none"]) { [owner selNone:nil]; return; }
+        if ([action isEqualToString:@"invert"]) { [owner selInvert:nil]; return; }
+        if ([action isEqualToString:@"delete"]) { [owner delChecked:nil]; return; }
+        if ([action isEqualToString:@"chat"]) { [owner showChat:nil]; return; }
+        if ([action isEqualToString:@"notify"]) { [owner showNotify:nil]; return; }
+        if ([action isEqualToString:@"update"]) { [owner menuCheckUpdate:nil]; return; }
+        if ([action isEqualToString:@"clear"]) { [owner onClear:nil]; return; }
+        if ([action isEqualToString:@"black"]) { [owner onBlack:nil]; return; }
+        if ([action isEqualToString:@"call"]) { [owner onCall:nil]; return; }
+        if ([action isEqualToString:@"test"]) { [owner doTest:nil]; return; }
+        if ([action isEqualToString:@"relay"] || [action isEqualToString:@"lan"]) {
+            owner->_relay = [action isEqualToString:@"relay"];
+            [owner modeChanged:nil];
+        } else if ([action isEqualToString:@"show"] || [action isEqualToString:@"hide"]) {
+            owner->_showClass = [action isEqualToString:@"show"];
+            [owner clsChanged:nil];
+        }
+    }];
     [_win center];
     [_win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
 
-- (void)place:(NSString*)key x:(CGFloat)x y:(CGFloat)y w:(CGFloat)w h:(CGFloat)h {
-    _ctl[key].frame = NSMakeRect(x, y, w, h);
-}
-
-- (void)show:(NSString*)key visible:(bool)v { _ctl[key].hidden = !v; }
-
-// 与 Windows 版 Layout() 相同的坐标
-- (void)layout {
-    NSSize sz = _root.bounds.size;
-    CGFloat W = sz.width, H = sz.height, M = 14;
-    CGFloat y = 14, h1 = 34;
-    [self place:@"import" x:M y:y w:108 h:h1];
-    [self place:@"manual" x:M + 116 y:y w:92 h:h1];
-    [self place:@"selall" x:M + 216 y:y w:62 h:h1];
-    [self place:@"selnone" x:M + 286 y:y w:74 h:h1];
-    [self place:@"invert" x:M + 368 y:y w:62 h:h1];
-    [self place:@"del" x:M + 438 y:y w:88 h:h1];
-    [self place:@"chat" x:M + 534 y:y w:70 h:h1];
-    [self place:@"notify" x:M + 612 y:y w:84 h:h1];
-    [self place:@"upd" x:M + 704 y:y w:84 h:h1];
-
-    CGFloat y2 = y + h1 + 10, h2 = 44;
-    [self place:@"call" x:M y:y2 w:138 h:h2];
-    [self place:@"clear" x:M + 146 y:y2 w:106 h:h2];
-    [self place:@"black" x:M + 260 y:y2 w:106 h:h2];
-    [self place:@"ckcls" x:M + 376 y:y2 + 12 w:150 h:22];
-    [self place:@"lblplace" x:M + 532 y:y2 + 13 w:44 h:20];
-    [self place:@"place" x:M + 576 y:y2 + 10 w:170 h:24];
-
-    CGFloat mainTop = y2 + h2 + 16, mainBottom = H - 34 - 8;
-    CGFloat panelW = 310, panelX = W - panelW - M;
-    [self place:@"lv" x:M y:mainTop w:panelX - M - 12 h:mainBottom - mainTop];
-    [self place:@"status" x:M y:H - 28 w:W - 2 * M h:20];
-
-    bool relay = _rbRelay.state == NSControlStateValueOn;
-    CGFloat cY = mainTop;
-    [self place:@"lblnet" x:panelX y:cY + 2 w:panelW h:22];
-    [self place:@"rblan" x:panelX + 6 y:cY + 28 w:130 h:22];
-    [self place:@"rbrelay" x:panelX + 6 y:cY + 54 w:210 h:22];
-    for (NSString* k in @[ @"combo", @"scan" ]) [self show:k visible:!relay];
-    for (NSString* k in @[ @"lblbase", @"base", @"lblroom", @"room", @"test" ]) [self show:k visible:relay];
-    if (!relay) {
-        [self place:@"combo" x:panelX + 6 y:cY + 86 w:panelW - 6 - 10 - 86 h:26];
-        [self place:@"scan" x:panelX + panelW - 90 y:cY + 83 w:90 h:32];
-    } else {
-        [self place:@"lblbase" x:panelX + 6 y:cY + 84 w:panelW - 12 h:18];
-        [self place:@"base" x:panelX + 6 y:cY + 104 w:panelW - 12 h:24];
-        [self place:@"lblroom" x:panelX + 6 y:cY + 134 w:panelW - 12 h:18];
-        [self place:@"room" x:panelX + 6 y:cY + 154 w:panelW - 12 - 10 - 96 h:24];
-        [self place:@"test" x:panelX + panelW - 100 y:cY + 150 w:100 h:32];
-    }
-    [self place:@"lblhist" x:panelX y:cY + 186 w:panelW h:22];
-    [self place:@"hist" x:panelX + 6 y:cY + 210 w:panelW - 12 h:mainBottom - cY - 214];
-    [_histTable sizeLastColumnToFit];
-}
-
-- (void)windowDidResize:(NSNotification*)n {
-    if (n.object == _win) [self layout];
-}
 
 - (void)buildStatusItem {
     _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
@@ -531,7 +452,7 @@ static NSTextField* Label(NSString* s, NSRect r) {
 - (void)updateStatus {
     if (!_net) return;
     NSString* s;
-    if (_rbRelay.state == NSControlStateValueOn) {
+    if (_relay) {
         NSString* on = _presence < 0 ? @"未知" : _presence <= 25 ? @"在线" : @"离线";
         s = [NSString stringWithFormat:@"模式: 服务器中转 | 大屏: %@ | 学生: %zu 人 | 教师: %@", on, _students.size(), NS(_teacher)];
     } else {
@@ -706,7 +627,7 @@ static NSTextField* Label(NSString* s, NSRect r) {
 
 - (ec::NetConfig)netConfigFromUI {
     ec::NetConfig c;
-    c.relay = _rbRelay.state == NSControlStateValueOn;
+    c.relay = _relay;
     c.lanHost = TrimU8(_comboBoard.stringValue);
     c.base = TrimU8(_edBase.stringValue);
     if (!c.base.empty() && c.base.back() != '/') c.base += '/';
@@ -762,11 +683,10 @@ static NSTextField* Label(NSString* s, NSRect r) {
 - (void)modeChanged:(id)s {
     [self pushConfig];
     _presence = -1;
-    [self layout];
     [self updateStatus];
 }
 
-- (void)clsChanged:(id)s { CfgSet(@"net.show_cls", _ckCls.state == NSControlStateValueOn ? "1" : "0"); }
+- (void)clsChanged:(id)s { CfgSet(@"net.show_cls", _showClass ? "1" : "0"); }
 
 - (void)ping {
     std::shared_ptr<ec::TeacherNet> net = _net;
@@ -801,7 +721,7 @@ static NSTextField* Label(NSString* s, NSRect r) {
     CfgSet(@"net.place", place);
     std::string teacher = _teacher;
     [self setStatus:@"正在发送叫号…"];
-    [self send:ec::BuildCallPayload(place, teacher, items, _ckCls.state == NSControlStateValueOn)
+    [self send:ec::BuildCallPayload(place, teacher, items, _showClass)
           done:^(bool ok, NSString* err) {
               if (!ok) { Alert(@"叫号发送失败", err, NSAlertStyleWarning); return; }
               std::string names;
@@ -1053,10 +973,10 @@ static NSTextField* Label(NSString* s, NSRect r) {
               NSAlertStyleWarning);
         return;
     }
-    [self runUpdate:base];
+    [self runUpdate:base expected:NS(remote)];
 }
 
-- (void)runUpdate:(const std::string&)base {
+- (void)runUpdate:(const std::string&)base expected:(NSString*)expected {
     _updBusy = YES;
     _updWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 380, 110)
                                           styleMask:NSWindowStyleMaskTitled
@@ -1100,6 +1020,17 @@ static NSTextField* Label(NSString* s, NSRect r) {
             for (NSString* f in [fm contentsOfDirectoryAtPath:outDir error:nil])
                 if ([f.pathExtension isEqualToString:@"app"]) newApp = [outDir stringByAppendingPathComponent:f];
             NSString* exe = newApp ? [newApp stringByAppendingPathComponent:[@"Contents/MacOS" stringByAppendingPathComponent:kExeName]] : nil;
+            NSDictionary* info = newApp ? [NSDictionary dictionaryWithContentsOfFile:
+                [newApp stringByAppendingPathComponent:@"Contents/Info.plist"]] : nil;
+            NSString* version = info[@"CFBundleShortVersionString"];
+            if (![info[@"CFBundleIdentifier"] isEqual:NSBundle.mainBundle.bundleIdentifier] ||
+                ![info[@"CFBundleExecutable"] isEqual:kExeName] ||
+                ![version isKindOfClass:NSString.class] ||
+                ec::VersionCompare(U8(version), U8(expected)) != 0 ||
+                ec::VersionCompare(U8(version), EC_VERSION_STR) <= 0) {
+                ok = false;
+                err = "更新包应用标识或版本不匹配，请重新检查更新";
+            }
             if (runErr || t.terminationStatus != 0 || !exe || ![fm isExecutableFileAtPath:exe]) {
                 ok = false;
                 err = "更新包内容无效";

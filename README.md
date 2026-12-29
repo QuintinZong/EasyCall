@@ -27,7 +27,7 @@
 | `dist/EasyCall-Teacher.exe` | 教师端：导入名单、勾选叫号、发送清屏 |
 | `dist/EasyCall-Board.exe`   | 班级大屏端：全屏大字显示被叫学生 |
 | `dist/updater.exe`          | 在线更新器，与两端放在同一目录 |
-| `src/mac/`                  | macOS 教师端源码（AppKit） |
+| `src/mac/`                  | macOS 教师端源码（SwiftUI 主窗口、AppKit 控件与辅助窗口） |
 | `CMakeLists.txt`            | CMake 构建脚本（Windows 与 macOS 共用） |
 | `build.bat`                 | Windows 一键构建（CMake + Ninja，需要 MinGW-w64） |
 | `scripts/build_mac.sh`      | macOS 打包脚本：调用 CMake 构建 `.app`，再签名并生成 dmg/zip |

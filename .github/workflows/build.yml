@@ -385,7 +385,14 @@ jobs:
             -p '*.zip' \
             -p '*.dmg' \
             -p 'SHA256SUMS*.txt'
-          ls -l release-assets
+          cd release-assets
+          for asset in EasyCall-Teacher.exe EasyCall-Board.exe updater.exe EasyCall-Teacher-macOS-arm64.zip; do
+            sums=SHA256SUMS.txt
+            if [[ "$asset" == *.zip ]]; then sums=SHA256SUMS-macOS.txt; fi
+            hash=$(sha256sum "$asset" | cut -d' ' -f1)
+            tr -d '\r' < "$sums" | grep -Fx "$hash  $asset"
+          done
+          sha256sum --check SHA256SUMS.txt SHA256SUMS-macOS.txt
 
       - name: Publish release
         shell: bash

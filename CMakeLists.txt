@@ -202,7 +202,32 @@ elseif(APPLE)
     configure_file("${CMAKE_SOURCE_DIR}/src/mac/Info.plist.in"
                    "${CMAKE_CURRENT_BINARY_DIR}/Info.plist" @ONLY)
 
+    # Compile Swift separately so Makefiles and universal builds remain supported.
+    execute_process(COMMAND xcrun --find swiftc OUTPUT_VARIABLE EC_SWIFTC
+                    OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND xcrun --sdk macosx --show-sdk-path OUTPUT_VARIABLE EC_SDK
+                    OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    get_filename_component(EC_SWIFT_BIN "${EC_SWIFTC}" DIRECTORY)
+    set(EC_ARCHS ${CMAKE_OSX_ARCHITECTURES})
+    if(NOT EC_ARCHS)
+        set(EC_ARCHS "${EC_MAC_ARCH}")
+    endif()
+    set(EC_OBJECTS "")
+    foreach(arch IN LISTS EC_ARCHS)
+        set(obj "${CMAKE_CURRENT_BINARY_DIR}/TeacherView-${arch}.o")
+        add_custom_command(OUTPUT "${obj}"
+            COMMAND "${EC_SWIFTC}" -parse-as-library -O -sdk "${EC_SDK}"
+                -target "${arch}-apple-macosx${CMAKE_OSX_DEPLOYMENT_TARGET}"
+                -emit-object "${CMAKE_CURRENT_SOURCE_DIR}/src/mac/TeacherView.swift" -o "${obj}"
+            DEPENDS src/mac/TeacherView.swift VERBATIM)
+        list(APPEND EC_OBJECTS "${obj}")
+    endforeach()
+    set(EC_UI "${CMAKE_CURRENT_BINARY_DIR}/TeacherView-${EC_MAC_ARCH}-linked.o")
+    add_custom_command(OUTPUT "${EC_UI}" COMMAND xcrun lipo -create ${EC_OBJECTS} -output "${EC_UI}"
+                       DEPENDS ${EC_OBJECTS} VERBATIM)
+    set_source_files_properties("${EC_UI}" PROPERTIES EXTERNAL_OBJECT TRUE)
     add_executable(EasyCall-Teacher MACOSX_BUNDLE
+        "${EC_UI}"
         src/mac/teacher_mac.mm
         src/mac/ec_core.cpp
         src/ec_xlsx.cpp)
@@ -213,7 +238,10 @@ elseif(APPLE)
     target_compile_definitions(EasyCall-Teacher PRIVATE
         EC_VERSION_STR="${EC_VERSION}"
         EC_MAC_ARCH="${EC_MAC_ARCH}")
+    target_link_directories(EasyCall-Teacher PRIVATE
+        "${EC_SWIFT_BIN}/../lib/swift/macosx" "${EC_SDK}/usr/lib/swift")
     target_link_libraries(EasyCall-Teacher PRIVATE
+        "-framework SwiftUI"
         CURL::libcurl
         ${COCOA_FRAMEWORK}
         iconv)

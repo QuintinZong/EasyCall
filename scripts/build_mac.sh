@@ -51,7 +51,13 @@ else
   codesign --force -s - "$APP"
 fi
 codesign --verify --strict --verbose=2 "$APP"
-lipo -info "$APP/Contents/MacOS/EasyCall-Teacher"
+for cpu in ${CMAKE_ARCH//;/ }; do
+  lipo -verify_arch "$cpu" "$APP/Contents/MacOS/EasyCall-Teacher"
+done
+for key in CFBundleShortVersionString CFBundleVersion; do
+  actual="$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP/Contents/Info.plist")"
+  [[ "$actual" == "$VERSION" ]] || { echo "$key=$actual, expected $VERSION" >&2; exit 1; }
+done
 
 echo "==> 打包 zip(在线更新用, 资产名固定, 不带版本号)"
 ZIP="$OUT/EasyCall-Teacher-macOS-$ARCH.zip"
